@@ -330,6 +330,20 @@ public struct ZTAIAssistedTextSectionCard: View {
         activeModelBadge ?? aiController.activeModelBadge
     }
 
+    /// Typed text goes to the caller's binding in the same call as `editorText`.
+    /// Relying on `.onChange(of: editorText)` alone left `text` one keystroke behind, and
+    /// `.onChange(of: text)` then wrote that older value back over `editorText`, so the
+    /// caller saved the text without its last character(s) (BB-14525).
+    private var typedTextBinding: Binding<String> {
+        Binding(
+            get: { editorText },
+            set: { newValue in
+                editorText = newValue
+                if text != newValue { text = newValue }
+            }
+        )
+    }
+
     private var characterCountText: String {
         characterCountLabel.isEmpty
             ? "\(editorText.count)/\(characterLimit)"
@@ -485,7 +499,7 @@ public struct ZTAIAssistedTextSectionCard: View {
                 } else {
                     ZStack(alignment: .topLeading) {
                         LiveAwareTextView(
-                            text: $editorText,
+                            text: typedTextBinding,
                             shouldAutoScrollLiveInsertion: isSpeechToTextSheetPresented,
                             shouldShowLiveCaret: shouldShowLiveCaret,
                             textStyle: editorTextStyle,
