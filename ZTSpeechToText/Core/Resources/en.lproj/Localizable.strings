@@ -162,3 +162,14 @@
 "lbl_ai_onboarding_pill_detailed" = "Detailed";
 "lbl_ai_onboarding_apple_badge_note" = "Apple Foundation Models badge indicates, this AI action uses on-device Apple models and can work offline when available.";
 "lbl_ai_onboarding_output_disclaimer" = "AI can make mistakes, please use your own judgement before using";
+"lbl_autofill_found_change_one" = "Found 1 change";
+"lbl_autofill_found_changes" = "Found %d changes";
+"lbl_autofill_already_match_one" = "1 detail already matches and isn't shown.";
+"lbl_autofill_already_match" = "%d details already match and aren't shown.";
+"lbl_autofill_replaces" = "Replaces: %@";
+"err_autofill_all_match" = "Everything found already matches the form. Nothing to fill.";
+"lbl_autofill_type_change_clears" = "Clears its schedule dates and custom fields";
+"lbl_autofill_fill_field_one" = "Fill 1 field";
+"lbl_autofill_fields_filled_one" = "1 field filled";
+"lbl_autofill_fields_filled" = "%d fields filled";
+"lbl_autofill_form_restored" = "Autofill undone";

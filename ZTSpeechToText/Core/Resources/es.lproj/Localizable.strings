@@ -162,3 +162,14 @@
 "lbl_ai_onboarding_pill_detailed" = "Detallado";
 "lbl_ai_onboarding_apple_badge_note" = "La insignia de Apple Foundation Models indica que esta acción de IA usa modelos de Apple en el dispositivo y puede funcionar sin conexión cuando estén disponibles.";
 "lbl_ai_onboarding_output_disclaimer" = "La IA puede cometer errores; utiliza tu propio criterio antes de usarlo.";
+"lbl_autofill_found_change_one" = "Se encontró 1 cambio";
+"lbl_autofill_found_changes" = "Se encontraron %d cambios";
+"lbl_autofill_already_match_one" = "1 detalle ya coincide y no se muestra.";
+"lbl_autofill_already_match" = "%d detalles ya coinciden y no se muestran.";
+"lbl_autofill_replaces" = "Reemplaza: %@";
+"err_autofill_all_match" = "Todo lo encontrado ya coincide con el formulario. No hay nada que completar.";
+"lbl_autofill_type_change_clears" = "Borra sus fechas de programación y campos personalizados";
+"lbl_autofill_fill_field_one" = "Completar 1 campo";
+"lbl_autofill_fields_filled_one" = "1 campo completado";
+"lbl_autofill_fields_filled" = "%d campos completados";
+"lbl_autofill_form_restored" = "Autocompletado deshecho";

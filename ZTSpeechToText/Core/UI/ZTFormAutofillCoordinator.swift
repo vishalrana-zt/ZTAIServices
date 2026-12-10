@@ -39,8 +39,16 @@ public struct ZTAutofillCandidate: Identifiable {
     /// for a plain text field or a confident exact match (existing plain-text review row,
     /// unchanged for callers that don't set this).
     public var alternatives: [ZTAutofillAlternative]?
+    /// What the field holds now, as the form shows it, when filling would replace it with
+    /// something different — shown in review as "Replaces: …". Nil for an empty field.
+    public var previousDisplayValue: String?
+    /// The field already holds this exact value: the row is left out of review (nothing to
+    /// change) and only counted, so the sheet shows what would actually change.
+    public var matchesCurrentValue: Bool
+    /// A caller-written caution shown under the row, e.g. what else a change clears.
+    public var warning: String?
 
-    public init(id: String, label: String, value: String, needsCheck: Bool = false, isSelected: Bool = true, displayValue: String? = nil, alternatives: [ZTAutofillAlternative]? = nil) {
+    public init(id: String, label: String, value: String, needsCheck: Bool = false, isSelected: Bool = true, displayValue: String? = nil, alternatives: [ZTAutofillAlternative]? = nil, previousDisplayValue: String? = nil, matchesCurrentValue: Bool = false, warning: String? = nil) {
         self.id = id
         self.label = label
         self.value = value
@@ -48,6 +56,9 @@ public struct ZTAutofillCandidate: Identifiable {
         self.isSelected = isSelected
         self.displayValue = displayValue
         self.alternatives = alternatives
+        self.previousDisplayValue = previousDisplayValue
+        self.matchesCurrentValue = matchesCurrentValue
+        self.warning = warning
     }
 }
 
@@ -84,9 +95,10 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
     private func logReviewSnapshot() {
         let rows = candidates.map { c -> String in
             let shown = c.displayValue ?? c.value
-            return "  - \(c.label) = \"\(shown)\" | ticked=\(c.isSelected) | check=\(c.needsCheck) | choices=\(c.alternatives?.count ?? 0)"
+            let replaces = c.previousDisplayValue.map { " | replaces=\"\($0)\"" } ?? ""
+            return "  - \(c.label) = \"\(shown)\" | ticked=\(c.isSelected) | check=\(c.needsCheck) | choices=\(c.alternatives?.count ?? 0)\(replaces)"
         }
-        ZTAutofillLogBuffer.log("[AUTOFILL] review shown: \(candidates.count) row(s)\n" + rows.joined(separator: "\n"))
+        ZTAutofillLogBuffer.log("[AUTOFILL] review shown: \(candidates.count) row(s), \(unchangedCount) already match\n" + rows.joined(separator: "\n"))
     }
 
     private static func describe(_ step: Step) -> String {
@@ -98,6 +110,8 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         didSet { if !isSheetPresented { isSpeechSheetShowing = false } }
     }
     @Published public private(set) var candidates: [ZTAutofillCandidate] = []
+    /// Details found that the form already holds, left out of `candidates`.
+    @Published public private(set) var unchangedCount = 0
     @Published public private(set) var sourceLabel = ""
     @Published public private(set) var liveTranscript = ""
     /// True when the captured text was longer than the model is given (see
@@ -111,12 +125,16 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
     @Published public private(set) var previewCandidates: [ZTAutofillCandidate] = []
     @Published public var activeModelBadge: ZTAIModelBadgeKind? = nil
     @Published public var feedbackToastState: ZTAIToastState?
+    /// What the post-fill toast shows: "N fields filled" (with Undo when the screen can restore the
+    /// form) or, after Undo, "Autofill undone". Nil when no toast is up.
+    @Published public private(set) var appliedToastKind: ZTAutofillAppliedToastKind?
     /// When true, perspective correction is applied before OCR and the camera shows a
     /// framing guide overlay. Only relevant for fireEquipment document type. Default: false.
     @Published public var tagScanModeEnabled: Bool = false
 
-    /// True when this coordinator supports tag-scan mode (i.e. document type is fireEquipment).
-    public var supportsTagScan: Bool { documentType == .fireEquipment }
+    /// True when this coordinator supports tag-scan mode (fire equipment and inspection assets —
+    /// both read fire inspection tags).
+    public var supportsTagScan: Bool { documentType == .fireEquipment || documentType == .inspectAsset }
 
     public var onApply: (([ZTAutofillCandidate]) -> Void)?
     public var onUndo: (() -> Void)?
@@ -138,7 +156,9 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
 
     /// Extra context threaded into the extraction prompt's `<context>` block for the
     /// SPEECH path (`selectSpeak`/`stopListening` and `handleSpokenText`). The OCR/photo
-    /// path builds its own supplemental context internally and ignores this property.
+    /// path builds its own supplemental context internally and ignores this property —
+    /// except for `.inspectAsset`, whose field list is needed for photos too (it is sent
+    /// ahead of any tag-scan punch context).
     /// Callers with a runtime-defined field set (e.g. FPForm's `.fpFormSection`) set this
     /// before starting a capture, describing the labels/options currently in scope; nil by
     /// default, so existing Customer/Asset/Equipment callers are unaffected.
@@ -209,7 +229,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
     /// Localized hint shown in the camera framing overlay when tag scan mode is active.
     public var cameraGuidanceHint: String {
         switch documentType {
-        case .fireEquipment:
+        case .fireEquipment, .inspectAsset:
             return Self.localizedLabel("lbl_camera_guide_fire_tag",      fallback: "Fill frame with tag")
         case .customer:
             return Self.localizedLabel("lbl_camera_guide_business_card", fallback: "Fill frame with card")
@@ -226,7 +246,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
             return Self.localizedLabel("lbl_camera_guide_business_card", fallback: "Fill frame with card")
         case .bill, .fpFormSection:
             return Self.localizedLabel("lbl_camera_guide_document", fallback: "Fill frame with document")
-        case .fireEquipment:
+        case .fireEquipment, .inspectAsset:
             if tagScanModeEnabled {
                 return Self.localizedLabel("lbl_camera_guide_fire_tag", fallback: "Fill frame with tag")
             } else {
@@ -238,7 +258,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
     /// Localized subtitle shown under the photo action in the picker. Varies by document type.
     public var photoActionSubtitle: String {
         switch documentType {
-        case .fireEquipment:
+        case .fireEquipment, .inspectAsset:
             return Self.localizedLabel("lbl_autofill_scan_photo_subtitle_fire_equipment", fallback: "Fire inspection tag, equipment label, or nameplate")
         case .customer:
             return Self.localizedLabel("lbl_autofill_scan_photo_subtitle_customer", fallback: "Business card, work order, or label")
@@ -252,6 +272,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         clearFeedbackToast()
         isSpeechSheetShowing = false
         candidates = []
+        unchangedCount = 0
         previewCandidates = []
         liveTranscript = ""
         sourceLabel = ""
@@ -272,6 +293,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         isSheetPresented = false
         isSpeechSheetShowing = false
         candidates = []
+        unchangedCount = 0
         previewCandidates = []
         liveTranscript = ""
         sourceLabel = ""
@@ -297,7 +319,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
                 #endif
                 let text: String
                 let supplementalContext: String?
-                if self.documentType == .fireEquipment {
+                if self.documentType == .fireEquipment || self.documentType == .inspectAsset {
                     let workImage: UIImage
                     // Perspective correction only applies to camera shots (angled captures).
                     // Library photos are already composed by the user — skip the correction.
@@ -375,7 +397,8 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
                     self.previewCandidates = self.mapNonEmptyCandidates(from: text, fallbackText: text)
                 }
                 if Task.isCancelled { return }
-                await self.runExtraction(from: text, supplementalContext: supplementalContext)
+                let photoContext = await MainActor.run { self.photoSupplementalContext(punchContext: supplementalContext) }
+                await self.runExtraction(from: text, supplementalContext: photoContext)
             } catch {
                 if Task.isCancelled { return }
                 let msg = (error as? ImageOCRError)?.localizedDescription ?? error.localizedDescription
@@ -483,6 +506,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         }
         onApply?(selected)
         candidates = []
+        unchangedCount = 0
         previewCandidates = []
         selectedImage = nil
         ocrText = ""
@@ -491,7 +515,31 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         activeModelBadge = nil
         step = .idle
         isSheetPresented = false
-        presentFeedbackToast(action: "autofill")
+        presentFeedbackToast(action: "autofill", filledCount: selected.count)
+    }
+
+    /// Puts the form back as it was before the last Fill (the screen's `onUndo` does the restoring),
+    /// then briefly shows "Autofill undone". Does nothing once the toast is gone or without `onUndo`.
+    public func undoLastApply() {
+        guard case .filled(let count, true)? = appliedToastKind, let onUndo else { return }
+        ZTAutofillLogBuffer.log("[AUTOFILL] undo: restored the form after \(count) filled field(s)")
+        onUndo()
+        onAnalyticsEvent?(ZTAIAnalyticsEvent.autofillUndone.rawValue, ["candidateCount": count])
+        clearFeedbackToast()
+        // Screens show the toast area while feedbackToastState is set, so keep one up (no thumbs)
+        // for the "Autofill undone" message too.
+        feedbackToastState = ZTAIToastState(
+            title: Self.localizedLabel("lbl_autofill_form_restored", fallback: "Autofill undone"),
+            badge: nil, style: .success, feedbackAction: nil)
+        appliedToastKind = .restored
+        feedbackDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.feedbackToastState = nil
+                self?.appliedToastKind = nil
+            }
+        }
     }
 
     public func retryFromPicker() {
@@ -499,6 +547,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         extractionTask = nil
         speechBridge.cancel()
         candidates = []
+        unchangedCount = 0
         liveTranscript = ""
         previewCandidates = []
         sourceLabel = ""
@@ -564,21 +613,31 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
             #endif
             if Task.isCancelled { return }
 
+            let changed = nonEmpty.filter { !$0.matchesCurrentValue }
             if nonEmpty.isEmpty {
                 logSpeech("no_fields_found")
                 step = .error(emptyCandidateMessage())
+            } else if changed.isEmpty {
+                logSpeech("all_match", answered: nonEmpty.map { $0.label })
+                step = .error(Self.localizedLabel(
+                    "err_autofill_all_match",
+                    fallback: "Everything found already matches the form. Nothing to fill."
+                ))
             } else {
-                logSpeech("review", answered: nonEmpty.map { $0.label })
-                candidates = nonEmpty
-                previewCandidates = nonEmpty
+                logSpeech("review", answered: changed.map { $0.label })
+                unchangedCount = nonEmpty.count - changed.count
+                candidates = changed
+                previewCandidates = changed
                 step = .review
             }
         } catch {
             if Task.isCancelled { return }
             if isOffline(error) {
                 logSpeech("offline", error: error.localizedDescription)
-                if !previewCandidates.isEmpty {
-                    candidates = previewCandidates
+                let changedPreview = previewCandidates.filter { !$0.matchesCurrentValue }
+                if !changedPreview.isEmpty {
+                    unchangedCount = previewCandidates.count - changedPreview.count
+                    candidates = changedPreview
                     step = .review
                 } else {
                     step = .error(Self.localizedLabel(
@@ -705,6 +764,17 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         return canonicalMonthPrefixes.first { t.range(of: $0, options: [.caseInsensitive, .anchored]) != nil }
     }
 
+    /// The `<context>` sent with a photo. Only `.inspectAsset` adds the caller's field list
+    /// (`supplementalFieldContext`); every other type keeps sending just the tag-scan punch JSON.
+    private func photoSupplementalContext(punchContext: String?) -> String? {
+        guard documentType == .inspectAsset else { return punchContext }
+        let fieldContext = supplementalFieldContext?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [fieldContext, punchContext.map { "Tag scan visual selections: \($0)" }]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
     private func buildStructuredOCRContext(punchDetections: [PunchHoleDetectionResult]) -> String? {
         let gridSelected = punchDetections.filter { $0.selected && $0.strategy == .gridCell }
 
@@ -765,16 +835,20 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         return json
     }
 
-    private func presentFeedbackToast(action: String) {
+    private func presentFeedbackToast(action: String, filledCount: Int) {
         clearFeedbackToast()
-        let key = "lbl_ai_feedback_prompt_ai_output"
-        let raw = ZTAIServiceLocalizer.localized(key)
-        let title = raw == key ? "Was this AI output helpful?" : raw
+        let title = filledCount == 1
+            ? Self.localizedLabel("lbl_autofill_fields_filled_one", fallback: "1 field filled")
+            : String(format: Self.localizedLabel("lbl_autofill_fields_filled", fallback: "%d fields filled"), filledCount)
         feedbackToastState = ZTAIToastState(title: title, badge: nil, style: .success, feedbackAction: action)
+        appliedToastKind = .filled(count: filledCount, canUndo: onUndo != nil)
         feedbackDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard !Task.isCancelled else { return }
-            await MainActor.run { self?.feedbackToastState = nil }
+            await MainActor.run {
+                self?.feedbackToastState = nil
+                self?.appliedToastKind = nil
+            }
         }
     }
 
@@ -782,6 +856,7 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         feedbackDismissTask?.cancel()
         feedbackDismissTask = nil
         feedbackToastState = nil
+        appliedToastKind = nil
     }
 
     private static func localizedLabel(_ key: String, fallback: String) -> String {
@@ -909,3 +984,11 @@ extension ZTFormAutofillCoordinator {
     }
 }
 #endif
+
+/// The post-fill toast's content.
+public enum ZTAutofillAppliedToastKind: Equatable {
+    /// "N fields filled", with an Undo button when the screen passed `onUndo`.
+    case filled(count: Int, canUndo: Bool)
+    /// Shown briefly after Undo put the form back.
+    case restored
+}

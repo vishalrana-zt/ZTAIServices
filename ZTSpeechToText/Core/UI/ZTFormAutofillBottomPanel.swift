@@ -47,8 +47,20 @@ private enum ZTAutofillStrings {
         if n == 1 { return localized("lbl_autofill_found_detail_one", fallback: "Found 1 detail") }
         return String(format: localized("lbl_autofill_found_details", fallback: "Found %d details"), n)
     }
+    static func foundChanges(_ n: Int) -> String {
+        if n == 1 { return localized("lbl_autofill_found_change_one", fallback: "Found 1 change") }
+        return String(format: localized("lbl_autofill_found_changes", fallback: "Found %d changes"), n)
+    }
+    static func alreadyMatch(_ n: Int) -> String {
+        if n == 1 { return localized("lbl_autofill_already_match_one", fallback: "1 detail already matches and isn't shown.") }
+        return String(format: localized("lbl_autofill_already_match", fallback: "%d details already match and aren't shown."), n)
+    }
+    static func replaces(_ value: String) -> String {
+        String(format: localized("lbl_autofill_replaces", fallback: "Replaces: %@"), value)
+    }
     static func fillFields(_ n: Int) -> String {
         guard n > 0 else { return fillNothing }
+        if n == 1 { return localized("lbl_autofill_fill_field_one", fallback: "Fill 1 field") }
         return String(format: localized("lbl_autofill_fill_fields", fallback: "Fill %d fields"), n)
     }
 }
@@ -644,10 +656,14 @@ public struct ZTFormAutofillBottomPanel: View {
     private var reviewView: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(ZTAutofillStrings.foundDetails(coordinator.candidates.count))
+                Text(coordinator.unchangedCount > 0
+                     ? ZTAutofillStrings.foundChanges(coordinator.candidates.count)
+                     : ZTAutofillStrings.foundDetails(coordinator.candidates.count))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Color(hex: "#10121A"))
-                Text("\(coordinator.sourceLabel) \(ZTAutofillStrings.reviewSubtitle)")
+                Text([coordinator.sourceLabel,
+                      coordinator.unchangedCount > 0 ? ZTAutofillStrings.alreadyMatch(coordinator.unchangedCount) : nil,
+                      ZTAutofillStrings.reviewSubtitle].compactMap { $0 }.joined(separator: " "))
                     .font(.footnote)
                     .foregroundStyle(Color(hex: "#5a6070"))
                     .lineSpacing(2)
@@ -742,6 +758,21 @@ public struct ZTFormAutofillBottomPanel: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(Color(hex: "#10121A"))
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .multilineTextAlignment(.leading)
+                    // What filling overwrites, so replacing a value is a seen choice.
+                    if let previous = candidate.previousDisplayValue {
+                        Label(ZTAutofillStrings.replaces(previous), systemImage: "arrow.uturn.backward")
+                            .font(.caption)
+                            .foregroundStyle(Color(hex: "#7a8090"))
+                            .multilineTextAlignment(.leading)
+                            .padding(.top, 2)
+                    }
+                }
+
+                if let warning = candidate.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color(hex: "#C77700"))
                         .multilineTextAlignment(.leading)
                 }
 
@@ -949,15 +980,36 @@ public struct ZTFormAutofillAppliedBannerView: View {
 
     public var body: some View {
         Group {
-            if let feedbackToast = coordinator.feedbackToastState {
+            if coordinator.appliedToastKind == .restored {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.subheadline).fontWeight(.bold)
+                        .foregroundStyle(Color(red: 0.227, green: 0.239, blue: 0.271))
+                    SwiftUI.Text(coordinator.feedbackToastState?.title ?? "")
+                        .font(.subheadline).fontWeight(.medium)
+                        .foregroundStyle(Color(red: 0.227, green: 0.239, blue: 0.271))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 18)
+                .background(Capsule().fill(Color.white.opacity(0.94)))
+                .overlay(Capsule().stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+            } else if let feedbackToast = coordinator.feedbackToastState {
+                let canUndo: Bool = {
+                    if case .filled(_, true)? = coordinator.appliedToastKind { return true }
+                    return false
+                }()
                 ZTAIFeedbackCapsuleView(
                     title: feedbackToast.title,
+                    undoTitle: canUndo ? ZTAIServiceLocalizer.localized("lbl_autofill_undo") : nil,
+                    onUndoTap: canUndo ? { coordinator.undoLastApply() } : nil,
                     onFeedbackTap: { liked in
                         coordinator.onAnalyticsEvent?(ZTAIAnalyticsEvent.feedbackSubmitted.rawValue, [
                             "action": feedbackToast.feedbackAction ?? "autofill",
                             "rating": liked ? "liked" : "disliked"
                         ])
-                        coordinator.clearFeedbackToast()
+                        // Keep the toast up while Undo is still on offer; its timer takes it away.
+                        if !canUndo { coordinator.clearFeedbackToast() }
                     }
                 )
             }

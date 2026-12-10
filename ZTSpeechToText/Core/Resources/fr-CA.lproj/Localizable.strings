@@ -162,3 +162,14 @@
 "lbl_ai_onboarding_pill_detailed" = "Détaillé";
 "lbl_ai_onboarding_apple_badge_note" = "Le badge Apple Foundation Models indique que cette action IA utilise des modèles Apple sur l’appareil et peut fonctionner hors ligne lorsqu’ils sont disponibles.";
 "lbl_ai_onboarding_output_disclaimer" = "L’IA peut faire des erreurs; utilisez votre propre jugement avant de l’utiliser.";
+"lbl_autofill_found_change_one" = "1 changement trouvé";
+"lbl_autofill_found_changes" = "%d changements trouvés";
+"lbl_autofill_already_match_one" = "1 détail correspond déjà et n'est pas affiché.";
+"lbl_autofill_already_match" = "%d détails correspondent déjà et ne sont pas affichés.";
+"lbl_autofill_replaces" = "Remplace : %@";
+"err_autofill_all_match" = "Tout ce qui a été trouvé correspond déjà au formulaire. Rien à remplir.";
+"lbl_autofill_type_change_clears" = "Efface ses dates de calendrier et ses champs personnalisés";
+"lbl_autofill_fill_field_one" = "Remplir 1 champ";
+"lbl_autofill_fields_filled_one" = "1 champ rempli";
+"lbl_autofill_fields_filled" = "%d champs remplis";
+"lbl_autofill_form_restored" = "Remplissage automatique annulé";

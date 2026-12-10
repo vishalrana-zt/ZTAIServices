@@ -196,7 +196,12 @@ public struct ZTAIOnboardingHostView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .ztAIAutofillButtonFrame)) { n in
-            if let f = n.userInfo?["frame"] as? CGRect { autofillFrame = f }
+            if let f = n.userInfo?["frame"] as? CGRect {
+                autofillFrame = f
+                // A screen with no AI text fields (only the autofill step pending) never posts
+                // mic/cleanup frames, so the autofill button's frame starts the tour there.
+                if autofillOnlyTour { activateIfReady() }
+            }
         }
     }
 
@@ -204,7 +209,8 @@ public struct ZTAIOnboardingHostView: View {
         guard !framesReady else { return }
         // Small delay so both mic + cleanup frames can arrive together
         DispatchQueue.main.asyncAfter(deadline: .now() + frameDebounceDelay) {
-            guard !framesReady, micFrame != .zero || cleanupFrame != .zero else { return }
+            guard !framesReady,
+                  micFrame != .zero || cleanupFrame != .zero || (autofillOnlyTour && autofillFrame != .zero) else { return }
             // Tell the host VC to scroll AI buttons into the viewport before we show the tour
             NotificationCenter.default.post(name: .ztAIOnboardingDidActivate, object: nil)
             // Wait for host scroll/layout to settle so the most recent button frames are used
@@ -214,6 +220,11 @@ public struct ZTAIOnboardingHostView: View {
                 currentStepIndex = 0
             }
         }
+    }
+
+    /// Only the autofill step is left to show (mic and cleanup were already seen).
+    private var autofillOnlyTour: Bool {
+        showsAutofill && pendingStepKeys == ["autofill"]
     }
 
     private func currentVisibleStepKeys() -> [String] {

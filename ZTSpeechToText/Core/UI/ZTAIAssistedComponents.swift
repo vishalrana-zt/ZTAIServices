@@ -777,6 +777,9 @@ private struct ZTAIWindowFrameReporter: UIViewRepresentable {
 public struct ZTAIFeedbackCapsuleView: View {
     public let title: String
     public let onFeedbackTap: (Bool) -> Void
+    /// When set, an Undo button sits between the title and the thumbs (autofill's post-fill toast).
+    public let undoTitle: String?
+    public let onUndoTap: (() -> Void)?
     @State private var feedbackGiven = false
 
     private func triggerFeedbackHaptic(isPositive: Bool) {
@@ -785,8 +788,10 @@ public struct ZTAIFeedbackCapsuleView: View {
         generator.notificationOccurred(isPositive ? .success : .warning)
     }
 
-    public init(title: String, onFeedbackTap: @escaping (Bool) -> Void) {
+    public init(title: String, undoTitle: String? = nil, onUndoTap: (() -> Void)? = nil, onFeedbackTap: @escaping (Bool) -> Void) {
         self.title = title
+        self.undoTitle = undoTitle
+        self.onUndoTap = onUndoTap
         self.onFeedbackTap = onFeedbackTap
     }
 
@@ -799,6 +804,22 @@ public struct ZTAIFeedbackCapsuleView: View {
             SwiftUI.Text(title)
                 .font(.subheadline).fontWeight(.medium)
                 .foregroundStyle(Color(red: 0.227, green: 0.239, blue: 0.271))
+
+            if let undoTitle, let onUndoTap {
+                Divider().frame(height: 18)
+
+                Button(action: onUndoTap) {
+                    SwiftUI.Text(undoTitle)
+                        .font(.subheadline).fontWeight(.semibold)
+                        .foregroundStyle(Color(hex: "#0B6BEF"))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .overlay(Capsule().stroke(Color(hex: "#0B6BEF").opacity(0.5), lineWidth: 1))
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
 
             if !feedbackGiven {
                 Divider().frame(height: 18)

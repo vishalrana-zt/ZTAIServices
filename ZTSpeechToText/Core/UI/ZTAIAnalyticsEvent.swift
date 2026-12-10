@@ -7,6 +7,7 @@ public enum ZTAIAnalyticsEvent: String, CaseIterable {
     case autofillSourcePhoto = "AI_AUTOFILL_SOURCE_PHOTO"
     case autofillSourceAudio = "AI_AUTOFILL_SOURCE_AUDIO"
     case autofillApplied = "AI_AUTOFILL_APPLIED"
+    case autofillUndone = "AI_AUTOFILL_UNDONE"
     case micTapped = "AI_MIC_TAPPED"
     case cleanupTapped = "AI_CLEANUP_TAPPED"
     case summarizeTapped = "AI_SUMMARIZE_TAPPED"
