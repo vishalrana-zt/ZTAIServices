@@ -925,7 +925,8 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
                 ))
             }
 
-            if supportsTagScan && !tagScanModeEnabled {
+            // Tag Scan only changes how a photo is read, so the hint means nothing after dictation.
+            if supportsTagScan && !tagScanModeEnabled && !inputWasSpeech {
                 reasons.append(Self.localizedLabel(
                     "err_autofill_reason_enable_tag_scan",
                     fallback: "If this is a punched inspection tag, enable Tag Scan mode for better extraction."
