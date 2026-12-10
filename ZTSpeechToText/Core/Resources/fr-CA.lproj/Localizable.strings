@@ -104,6 +104,14 @@
 "lbl_autofill_scan_photo_subtitle_customer" = "Carte professionnelle, bon de travail ou étiquette";
 "lbl_autofill_scan_photo_subtitle_fire_equipment" = "Étiquette d'inspection incendie, étiquette d'équipement ou plaque signalétique";
 "lbl_camera_guide_fire_nameplate" = "Cadrer la plaque signalétique";
+"lbl_camera_guide_fire_tag" = "Cadrer l'étiquette";
+"lbl_camera_guide_business_card" = "Cadrer la carte";
+"lbl_camera_guide_document" = "Cadrer le document";
+"lbl_autofill_tag_scan_mode" = "L'étiquette d'inspection a une grille perforée";
+"lbl_autofill_extraction_alert_title" = "Extraction en cours";
+"lbl_autofill_extraction_alert_message" = "Les détails sont encore en cours d'extraction. Voulez-vous arrêter et ignorer ce remplissage automatique?";
+"lbl_autofill_extraction_alert_continue" = "Continuer";
+"lbl_autofill_extraction_alert_stop_discard" = "Arrêter et ignorer";
 "lbl_autofill_scan_photo_subtitle_bill" = "Facture, bon de travail ou reçu";
 "lbl_autofill_speak" = "Parler";
 "lbl_autofill_speak_subtitle" = "Dites les détails dans n'importe quel ordre";

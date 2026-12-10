@@ -104,6 +104,14 @@
 "lbl_autofill_scan_photo_subtitle_customer" = "Tarjeta de presentación, orden de trabajo o etiqueta";
 "lbl_autofill_scan_photo_subtitle_fire_equipment" = "Etiqueta de inspección contra incendios, etiqueta de equipo o placa";
 "lbl_camera_guide_fire_nameplate" = "Encuadra la placa del equipo";
+"lbl_camera_guide_fire_tag" = "Encuadra la etiqueta";
+"lbl_camera_guide_business_card" = "Encuadra la tarjeta";
+"lbl_camera_guide_document" = "Encuadra el documento";
+"lbl_autofill_tag_scan_mode" = "La etiqueta de inspección tiene una cuadrícula perforada";
+"lbl_autofill_extraction_alert_title" = "Extracción en curso";
+"lbl_autofill_extraction_alert_message" = "Todavía se están extrayendo los detalles. ¿Quieres detener y descartar este autocompletado?";
+"lbl_autofill_extraction_alert_continue" = "Continuar";
+"lbl_autofill_extraction_alert_stop_discard" = "Detener y descartar";
 "lbl_autofill_scan_photo_subtitle_bill" = "Factura, orden de trabajo o recibo";
 "lbl_autofill_speak" = "Hablar";
 "lbl_autofill_speak_subtitle" = "Di los detalles en cualquier orden";

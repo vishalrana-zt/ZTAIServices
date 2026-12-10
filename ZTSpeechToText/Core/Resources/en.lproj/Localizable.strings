@@ -104,6 +104,14 @@
 "lbl_autofill_scan_photo_subtitle_customer" = "Business card, work order, or label";
 "lbl_autofill_scan_photo_subtitle_fire_equipment" = "Fire inspection tag, equipment label, or nameplate";
 "lbl_camera_guide_fire_nameplate" = "Fill frame with equipment nameplate";
+"lbl_camera_guide_fire_tag" = "Fill frame with tag";
+"lbl_camera_guide_business_card" = "Fill frame with card";
+"lbl_camera_guide_document" = "Fill frame with document";
+"lbl_autofill_tag_scan_mode" = "Inspection tag has hole-punched grid";
+"lbl_autofill_extraction_alert_title" = "Extraction in progress";
+"lbl_autofill_extraction_alert_message" = "Details are still being extracted. Do you want to stop and discard this autofill?";
+"lbl_autofill_extraction_alert_continue" = "Continue";
+"lbl_autofill_extraction_alert_stop_discard" = "Stop & Discard";
 "lbl_autofill_scan_photo_subtitle_bill" = "Invoice, work order, or receipt";
 "lbl_autofill_speak" = "Speak";
 "lbl_autofill_speak_subtitle" = "Say the details in any order";
