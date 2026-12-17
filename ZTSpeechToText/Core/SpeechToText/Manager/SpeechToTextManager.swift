@@ -841,7 +841,11 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         if audioEngine.isRunning { audioEngine.stop() }
         input.removeTap(onBus: 0)
         hasInputTapInstalled = false
-        let inputFormat = input.outputFormat(forBus: 0)
+        // Use the hardware-side format: installTap requires the tap format to match the input hardware
+        // (format.sampleRate == inputHWFormat.sampleRate). outputFormat(forBus:) can still hold the rate cached
+        // when the engine was first prepared, e.g. 48 kHz after the mic route moved to a Bluetooth headset,
+        // and installing the tap with it throws an uncatchable "format mismatch" exception.
+        let inputFormat = input.inputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { throw STTError.audioSessionFailure }
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -857,7 +861,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
 
         // The hardware format can change (route change, call) while the converters above are built; a tap
         // installed with an outdated format throws. Re-read it and bail out cleanly if it moved.
-        let currentFormat = input.outputFormat(forBus: 0)
+        let currentFormat = input.inputFormat(forBus: 0)
         guard currentFormat.sampleRate == inputFormat.sampleRate,
               currentFormat.channelCount == inputFormat.channelCount else {
             cleanupPostRecordingAudioFileIfNeeded()
