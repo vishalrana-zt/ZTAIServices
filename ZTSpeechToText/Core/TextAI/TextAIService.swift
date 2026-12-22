@@ -744,7 +744,8 @@ nonisolated private func pageFieldFocus(_ page: UITargetPage, documentType: Stru
         return """
         - Customer page focus:
           customer.name, customer.companyName, customer.contactPerson, customer.additionalName,
-          customer.phones (each with label, number, and ext when an extension is stated),
+          customer.phones (each with label, number, and ext when an extension is stated;
+          `number` keeps the area code and any country code exactly as \(isSpeech ? "said" : "printed"), e.g. "(702) 555-0148", never just "555-0148"),
           customer.emails, customer.address, customer.territory, customer.paymentTerm, customer.notes.\(optionalNote)
           - `additionalName` is a distinct field from name/contactPerson — populate it only when \(additionalNameSource)
             explicitly calls out an "additional name" (e.g. a second contact, nickname, or "also known as"

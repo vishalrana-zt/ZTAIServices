@@ -697,7 +697,10 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         activeModelBadge = ZTAIModelBadgeKind(provider: result.provider)
         if Task.isCancelled { return [] }
 
-        let nonEmpty = mapNonEmptyCandidates(from: result.outputText, fallbackText: text)
+        var nonEmpty = mapNonEmptyCandidates(from: result.outputText, fallbackText: text)
+        if documentType == .customer {
+            nonEmpty = Self.restoringFullPhoneNumbers(in: nonEmpty, source: text)
+        }
         if nonEmpty.isEmpty {
             lastEmptyCandidateReason = buildEmptyCandidateReason(from: result.outputText)
         } else {
@@ -727,6 +730,30 @@ public final class ZTFormAutofillCoordinator: ObservableObject {
         return nonEmpty
     }
 
+
+    /// The model sometimes drops a phone's area or country code ("(702) 555-0148" -> "555-0148").
+    /// When a phone-like value is the tail of a longer number in the source text, use the number
+    /// as written there instead. Numbers don't run across line breaks.
+    static func restoringFullPhoneNumbers(in candidates: [ZTAutofillCandidate], source: String) -> [ZTAutofillCandidate] {
+        let phoneCharacters = CharacterSet(charactersIn: "0123456789 ()-+.")
+        guard let regex = try? NSRegularExpression(pattern: #"\+?\(?\d[\d ().-]{5,}\d"#) else { return candidates }
+        let sourceNumbers = regex.matches(in: source, range: NSRange(source.startIndex..., in: source)).compactMap {
+            Range($0.range, in: source).map { String(source[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        return candidates.map { candidate in
+            let value = candidate.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let digits = value.filter(\.isNumber)
+            guard digits.count >= 7, value.unicodeScalars.allSatisfy(phoneCharacters.contains) else { return candidate }
+            guard let full = sourceNumbers.first(where: {
+                let sourceDigits = $0.filter(\.isNumber)
+                return sourceDigits.count > digits.count && sourceDigits.count <= 15 && sourceDigits.hasSuffix(digits)
+            }) else { return candidate }
+            var restored = candidate
+            restored.value = full
+            if restored.displayValue == candidate.value { restored.displayValue = full }
+            return restored
+        }
+    }
 
     private func mapNonEmptyCandidates(from extractedText: String, fallbackText: String) -> [ZTAutofillCandidate] {
         var mapped = fieldMapper(extractedText)
