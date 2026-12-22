@@ -211,11 +211,21 @@ public struct ZTAIOnboardingHostView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + frameDebounceDelay) {
             guard !framesReady,
                   micFrame != .zero || cleanupFrame != .zero || (autofillOnlyTour && autofillFrame != .zero) else { return }
+            // A frame arrived for a step that is not pending (e.g. the mic when only autofill is left,
+            // on a screen without an autofill button): nothing to show, so don't scroll the host or
+            // start catching touches. The 8 s timeout then removes the overlay.
+            guard !buildSteps().isEmpty else { return }
             // Tell the host VC to scroll AI buttons into the viewport before we show the tour
             NotificationCenter.default.post(name: .ztAIOnboardingDidActivate, object: nil)
             // Wait for host scroll/layout to settle so the most recent button frames are used
             // before the spotlight is shown.
             DispatchQueue.main.asyncAfter(deadline: .now() + revealDelay) {
+                // Never turn on touch blocking with no step on screen: the overlay would be
+                // invisible and swallow every touch until the screen is left (BB-14589).
+                guard !buildSteps().isEmpty else {
+                    onAbandon()
+                    return
+                }
                 framesReady = true
                 currentStepIndex = 0
             }
