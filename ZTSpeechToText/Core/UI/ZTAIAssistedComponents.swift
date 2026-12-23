@@ -777,7 +777,12 @@ private struct ZTAIWindowFrameReporter: UIViewRepresentable {
 public struct ZTAIFeedbackCapsuleView: View {
     public let title: String
     public let onFeedbackTap: (Bool) -> Void
-    @State private var feedbackGiven = false
+    /// When set, an Undo button sits between the title and the thumbs (autofill's post-fill toast).
+    public let undoTitle: String?
+    public let onUndoTap: (() -> Void)?
+    /// The rating given, if any. The thumbs stay in place once rated so the capsule never
+    /// shrinks: if it did, Undo would slide under the finger and a second tap would undo the fill.
+    @State private var feedbackChoice: Bool?
 
     private func triggerFeedbackHaptic(isPositive: Bool) {
         let generator = UINotificationFeedbackGenerator()
@@ -785,9 +790,31 @@ public struct ZTAIFeedbackCapsuleView: View {
         generator.notificationOccurred(isPositive ? .success : .warning)
     }
 
-    public init(title: String, onFeedbackTap: @escaping (Bool) -> Void) {
+    public init(title: String, undoTitle: String? = nil, onUndoTap: (() -> Void)? = nil, onFeedbackTap: @escaping (Bool) -> Void) {
         self.title = title
+        self.undoTitle = undoTitle
+        self.onUndoTap = onUndoTap
         self.onFeedbackTap = onFeedbackTap
+    }
+
+    private func feedbackButton(isPositive: Bool) -> some View {
+        let isChosen = feedbackChoice == isPositive
+        return Button {
+            guard feedbackChoice == nil else { return }
+            feedbackChoice = isPositive
+            triggerFeedbackHaptic(isPositive: isPositive)
+            onFeedbackTap(isPositive)
+        } label: {
+            Image(systemName: isPositive ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color(hex: isPositive ? "#2db55d" : "#E0364C"))
+                .opacity(feedbackChoice == nil || isChosen ? 1 : 0.3)
+                .frame(minWidth: 36, minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isPositive ? ZTAIStrings.feedbackHelpful : ZTAIStrings.feedbackNotHelpful)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 
     public var body: some View {
@@ -800,38 +827,27 @@ public struct ZTAIFeedbackCapsuleView: View {
                 .font(.subheadline).fontWeight(.medium)
                 .foregroundStyle(Color(red: 0.227, green: 0.239, blue: 0.271))
 
-            if !feedbackGiven {
+            if let undoTitle, let onUndoTap {
                 Divider().frame(height: 18)
 
-                Button {
-                    feedbackGiven = true
-                    triggerFeedbackHaptic(isPositive: true)
-                    onFeedbackTap(true)
-                } label: {
-                    Image(systemName: "hand.thumbsup.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(Color(hex: "#2db55d"))
-                        .frame(minWidth: 36, minHeight: 36)
+                Button(action: onUndoTap) {
+                    SwiftUI.Text(undoTitle)
+                        .font(.subheadline).fontWeight(.semibold)
+                        .foregroundStyle(Color(hex: "#0B6BEF"))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .overlay(Capsule().stroke(Color(hex: "#0B6BEF").opacity(0.5), lineWidth: 1))
+                        .frame(minHeight: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(ZTAIStrings.feedbackHelpful)
-                .padding(.trailing, 2)
-
-                Button {
-                    feedbackGiven = true
-                    triggerFeedbackHaptic(isPositive: false)
-                    onFeedbackTap(false)
-                } label: {
-                    Image(systemName: "hand.thumbsdown.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(Color(hex: "#E0364C"))
-                        .frame(minWidth: 36, minHeight: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ZTAIStrings.feedbackNotHelpful)
             }
+
+            Divider().frame(height: 18)
+
+            feedbackButton(isPositive: true)
+                .padding(.trailing, 2)
+            feedbackButton(isPositive: false)
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)
