@@ -20,6 +20,11 @@ let package = Package(
             resources: [
                 .process("Resources")
             ]
+        ),
+        .testTarget(
+            name: "ZTAIServicesTests",
+            dependencies: ["ZTAIServices"],
+            path: "Tests/ZTAIServicesTests"
         )
     ]
 )

@@ -177,7 +177,7 @@ public struct ZTAIAssistedTextSectionHostView: View {
             reserveBottomActionSpaceWhenButtonsHidden: reserveBottomActionSpaceWhenButtonsHidden,
             useFixedEditorHeight: useFixedEditorHeight
         )
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: hasBottomActions ? .bottomLeading : .bottom) {
             if let toast = coordinator.feedbackToastState {
                 ZTAIFeedbackCapsuleView(
                     title: toast.title,
@@ -189,12 +189,21 @@ public struct ZTAIAssistedTextSectionHostView: View {
                         coordinator.clearFeedbackToast()
                     }
                 )
-                .padding(.horizontal, 12)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.leading, 12)
+                .padding(.trailing, hasBottomActions ? 104 : 12)
                 .padding(.bottom, 12)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.2), value: coordinator.feedbackToastState != nil)
+    }
+
+    /// The mic and AI buttons sit in the bottom right corner. The rating bar stays clear of them: when it
+    /// covered the mic, tapping the mic again rated the text "not helpful" instead.
+    private var hasBottomActions: Bool {
+        !isReadOnly && !showButtonsInHeader && (showMicButton || showCleanupButton)
     }
 }
 

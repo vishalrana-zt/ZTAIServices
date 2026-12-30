@@ -16,6 +16,10 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
 
     public var onAnalyticsEvent: AnalyticsEventHandler?
 
+    /// Words this screen is likely to hear, such as the customer's name or price list items. They come
+    /// before the built-in trade words; the recognizer uses the first 50 in all.
+    public var speechVocabulary: [String] = []
+
     private var feedbackDismissTask: Task<Void, Never>?
 
     private var isOnDeviceLiveStreamingAvailable = false
@@ -46,8 +50,9 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
     }
 
     public var speechSheetConfiguration: SpeechToTextSheetConfiguration {
-        SpeechToTextSheetConfiguration(
-            preferredLanguage: preferredLanguage(),
+        let language = preferredLanguage()
+        return SpeechToTextSheetConfiguration(
+            preferredLanguage: language,
             operationMode: resolvedSpeechMode,
             modelProvider: .appleModels,
             showsModelProviderSelector: false,
@@ -55,7 +60,10 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
             showsLiveTranscriptionToggle: false,
             livePartialMaxAudioSeconds: 6.0,
             livePartialMinimumAudioSeconds: 0.6,
-            livePollingIntervalNanoseconds: 600_000_000
+            livePollingIntervalNanoseconds: 600_000_000,
+            contextualStrings: SpeechToTextManager.isTradeVocabularyEnabled
+                ? SpeechTradeVocabulary.merged(screenTerms: speechVocabulary, language: language)
+                : speechVocabulary
         )
     }
 
@@ -71,6 +79,7 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
 
     public func handleSheetPresentationChanged(_ isPresented: Bool) {
         guard !isPresented else { return }
+        speechManager.onSessionReport = nil
         isSpeechRecordingActive = false
         activeModelBadge = nil
         attachBackendStatusCallback()
@@ -120,6 +129,7 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
             speechManager.prewarmRecordingPathIfNeeded()
 
             await MainActor.run {
+                attachSessionReportCallback()
                 isSpeechRecordingActive = true
                 isSpeechToTextSheetPresented = true
             }
@@ -221,6 +231,14 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
         if languageCode.hasPrefix("es") { return .spanish }
         if languageCode.hasPrefix("fr") { return .french }
         return .english
+    }
+
+    private func attachSessionReportCallback() {
+        speechManager.onSessionReport = { [weak self] report in
+            Task { @MainActor in
+                self?.onAnalyticsEvent?(ZTAIAnalyticsEvent.micResult.rawValue, report)
+            }
+        }
     }
 
     private func attachBackendStatusCallback() {

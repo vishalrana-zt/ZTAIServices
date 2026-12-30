@@ -6,6 +6,7 @@ import Foundation
 import AVFoundation
 import CoreML
 import Speech
+import UIKit
 
 public final class SpeechToTextManager: NSObject, @unchecked Sendable {
 
@@ -19,6 +20,12 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             self,
             selector: #selector(handleAudioSessionInterruption(_:)),
             name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
     }
@@ -158,6 +165,8 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
     /// Hook this up to a progress bar / label in your opt-in UI.
     public var onModelStateChange: ((ModelState) -> Void)?
     public var onBackendStatusChange: ((String) -> Void)?
+    /// How the last recording went: engine, language, delays and outcome. Never the spoken text.
+    public var onSessionReport: (([String: Any]) -> Void)?
 
     // MARK: - Private
 
@@ -170,6 +179,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
     private var postRecordingAudioFileURL: URL?
     private var postRecordingAudioFileFinalized = false
     private var hasInputTapInstalled = false
+    private var captureConverter: CaptureAudioConverter?
     /// Serialises everything that touches the input tap. `startListening` runs on a background queue while
     /// `stopListening` can run on main, and an `installTap` on a bus that still has a tap raises an uncatchable
     /// Objective-C exception.
@@ -268,6 +278,17 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
     private var appleLiveFinalText: String?
     private var lastNonEmptyLiveTranscriptText: String?
     private var isAppleLiveSessionStarting = false
+    /// The one finish step of the last live session. Stop starts it and `transcribe` waits for it, so the
+    /// final text always includes the last words.
+    private var liveFinalizationTask: Task<Void, Never>?
+    /// How much of `sampleBuffer` the live recognizer has been given. It starts at zero for every
+    /// recognizer, so what was said while it was starting is sent as soon as it is ready.
+    private var liveForwardedSampleCount = 0
+    private let liveForwardLock = NSLock()
+    private let quarantine = OnDeviceVoiceQuarantine()
+    private var sttLiveReadyMs: Int?
+    private var sttLiveFinishMs: Int?
+    private var sttLiveLocaleIdentifier: String?
     private let transcriptionLifecycleLock = NSLock()
     private var isFinalizingTranscript = false
     private var sttSessionStartedAt: Date?
@@ -416,11 +437,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
     }
 
     private func bootstrapAppleAdvancedPathSafetyState() {
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: Self.appleAdvancedArmedKey) {
-            defaults.set(true, forKey: Self.appleAdvancedQuarantinedKey)
-            defaults.set(false, forKey: Self.appleAdvancedArmedKey)
-        }
+        quarantine.resolveAtLaunch()
         // One-time drain of any locale reservations left over from before the
         // reserve/release fix (or any other stale reservation), so each fresh
         // app run starts at 0/5 instead of inheriting an already-exhausted quota.
@@ -432,30 +449,25 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             }
         }
     #if DEBUG
-        if defaults.bool(forKey: Self.appleAdvancedQuarantinedKey) {
-            defaults.set(false, forKey: Self.appleAdvancedQuarantinedKey)
-            defaults.set(false, forKey: Self.appleAdvancedArmedKey)
-        }
+        quarantine.clear()
     #endif
     }
 
     private func isAppleAdvancedPathQuarantined() -> Bool {
-        UserDefaults.standard.bool(forKey: Self.appleAdvancedQuarantinedKey)
+        quarantine.isActive
     }
 
     private func armAppleAdvancedPath() {
-        UserDefaults.standard.set(true, forKey: Self.appleAdvancedArmedKey)
+        quarantine.arm()
     }
 
     private func disarmAppleAdvancedPath() {
-        UserDefaults.standard.set(false, forKey: Self.appleAdvancedArmedKey)
+        quarantine.disarm()
     }
 
     /// Controlled recovery hook: keeps quarantine mechanism, but allows an explicit retry.
     func clearAppleAdvancedPathQuarantineForRetry() {
-        let defaults = UserDefaults.standard
-        defaults.set(false, forKey: Self.appleAdvancedQuarantinedKey)
-        defaults.set(false, forKey: Self.appleAdvancedArmedKey)
+        quarantine.clear()
         hasDisabledSpeechAnalyzerForSession = false
         hasDisabledAdvancedLiveStreamForSession = false
         hasValidatedSpeechAnalyzerForSession = false
@@ -486,6 +498,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         if !force, shouldSkipAdvancedAppleCapabilityRefresh() { return }
 
         let preferredLanguage = effectiveSessionLanguage(preferredLanguage: nil)
+        await EnglishRecognition.shared.refresh()
         let preferredLocale = speechAnalyzerLocaleHint(for: preferredLanguage) ?? Locale.current
 
         let dictationSupportedLocale = await DictationTranscriber.supportedLocale(equivalentTo: preferredLocale)
@@ -526,8 +539,13 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
     private static let optedInKey = "SpeechToTextManager.optedIn"
     private static let liveTranscriptionEnabledKey = "SpeechToTextManager.liveTranscriptionEnabled"
     private static let modelProviderKey = "SpeechToTextManager.modelProvider"
-    private static let appleAdvancedArmedKey = "SpeechToTextManager.appleAdvancedArmed"
-    private static let appleAdvancedQuarantinedKey = "SpeechToTextManager.appleAdvancedQuarantined"
+    private static let tradeVocabularyDisabledKey = "SpeechToTextManager.tradeVocabularyDisabled"
+
+    /// Switch for the built-in trade words the mic gives the recognizer. On unless turned off.
+    public static var isTradeVocabularyEnabled: Bool {
+        get { !UserDefaults.standard.bool(forKey: tradeVocabularyDisabledKey) }
+        set { UserDefaults.standard.set(!newValue, forKey: tradeVocabularyDisabledKey) }
+    }
     
     /// True once the model is downloaded AND loaded into memory — the only
     /// state in which recording/transcription is actually usable.
@@ -795,6 +813,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         sttAppleLiveTapFirstBufferAt = nil
         sttAppleLiveTapLastBufferAt = nil
         sttAppleLiveTapLastLogAt = nil
+        sttLiveReadyMs = nil
+        sttLiveFinishMs = nil
+        sttLiveLocaleIdentifier = nil
         let requested = preferredLanguage ?? preferredDeviceSupportedLanguage() ?? .english
         let resolvedLocale = speechAnalyzerLocaleHint(for: requested)?.identifier ?? "auto"
         sessionLog(
@@ -821,6 +842,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         bufferLock.lock()
         sampleBuffer.removeAll()
         bufferLock.unlock()
+        liveForwardLock.withLock { liveForwardedSampleCount = 0 }
         if operationMode != .postRecording {
             cleanupPostRecordingAudioFileIfNeeded()
         }
@@ -852,7 +874,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             sampleRate: targetSampleRate,
             channels: 1,
             interleaved: false
-        ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+        ), let converter = CaptureAudioConverter(from: inputFormat, to: targetFormat) else {
             throw STTError.audioSessionFailure
         }
         if operationMode == .postRecording {
@@ -870,28 +892,14 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
 
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
-            let ratio = self.targetSampleRate / inputFormat.sampleRate
-            let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
-            guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else { return }
-
-            var convError: NSError?
-            converter.convert(to: outBuffer, error: &convError) { _, status in
-                status.pointee = .haveData
-                return buffer
-            }
-            guard convError == nil, let channelData = outBuffer.floatChannelData else { return }
-            let frames = Array(UnsafeBufferPointer(start: channelData[0], count: Int(outBuffer.frameLength)))
-
-            self.bufferLock.lock()
-            self.sampleBuffer.append(contentsOf: frames)
-            self.bufferLock.unlock()
-            self.appendPostRecordingBufferIfNeeded(outBuffer)
+            guard let outBuffer = converter.convert(buffer) else { return }
+            let frames = self.storeCapturedAudio(outBuffer)
 
             if self.selectedModelProvider == .appleModels,
                self.useAdvancedAppleLiveTranscribers {
                 self.logAppleLiveTapInput(buffer: outBuffer)
-                self.pushAudioBufferToAppleLiveSessionIfNeeded(outBuffer)
             }
+            self.forwardPendingAudioToLiveSession()
 
             let frameDuration = Double(outBuffer.frameLength) / self.targetSampleRate
             self.accumulatedRecordingDuration += frameDuration
@@ -933,6 +941,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             }
         }
         hasInputTapInstalled = true
+        captureConverter = converter
 
         audioEngine.prepare()
         do {
@@ -940,6 +949,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         } catch {
             input.removeTap(onBus: 0)
             hasInputTapInstalled = false
+            captureConverter = nil
             cleanupPostRecordingAudioFileIfNeeded()
             try? AVAudioSession.sharedInstance().setActive(false)
             throw STTError.audioSessionFailure
@@ -960,6 +970,10 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             hasInputTapInstalled = false
         }
         audioEngine.stop()
+        if let lastAudio = captureConverter?.finish() {
+            storeCapturedAudio(lastAudio)
+        }
+        captureConverter = nil
         inputTapLock.unlock()
         finalizePostRecordingAudioFileIfNeeded()
         try? AVAudioSession.sharedInstance().setActive(false)
@@ -987,13 +1001,17 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         Task(priority: .utility) { [liveDecodeCoordinator] in
             await liveDecodeCoordinator.reset()
         }
-        if #available(iOS 26.0, *),
-           selectedModelProvider == .appleModels,
-           appleLiveCoordinator != nil {
-            Task(priority: .userInitiated) { [weak self] in
-                await self?.finalizeAppleLiveSessionIfNeeded()
-            }
-        }
+        beginLiveFinalizationIfNeeded()
+    }
+
+    /// Keeps converted microphone audio for the final transcription. Returns its samples.
+    @discardableResult
+    private func storeCapturedAudio(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        guard let channelData = buffer.floatChannelData else { return [] }
+        let samples = Array(UnsafeBufferPointer(start: channelData[0], count: Int(buffer.frameLength)))
+        bufferLock.withLock { sampleBuffer.append(contentsOf: samples) }
+        appendPostRecordingBufferIfNeeded(buffer)
+        return samples
     }
 
     @available(iOS 26.0, *)
@@ -1010,40 +1028,67 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         }
     }
 
-    private func pushAudioBufferToAppleLiveSessionIfNeeded(_ buffer: AVAudioPCMBuffer) {
-        guard #available(iOS 26.0, *), selectedModelProvider == .appleModels, useAdvancedAppleLiveTranscribers else { return }
-        guard let appleLiveCoordinator else { return }
-        guard let copiedBuffer = copyPCMBuffer(buffer) else { return }
-        appleLiveCoordinator.pushBuffer(copiedBuffer)
+    /// Gives the live recognizer everything recorded that it hasn't had yet, in order. Does nothing until
+    /// the recognizer is ready; the first call after that also sends what was said while it was starting.
+    private func forwardPendingAudioToLiveSession() {
+        guard #available(iOS 26.0, *), let coordinator = appleLiveCoordinator else { return }
+        liveForwardLock.lock()
+        defer { liveForwardLock.unlock() }
+        let pending = bufferLock.withLock { Array(sampleBuffer.dropFirst(liveForwardedSampleCount)) }
+        liveForwardedSampleCount += pending.count
+
+        let chunkSize = Int(targetSampleRate)
+        for start in stride(from: 0, to: pending.count, by: chunkSize) {
+            let chunk = pending[start..<min(start + chunkSize, pending.count)]
+            guard let buffer = makeCaptureBuffer(chunk) else { continue }
+            coordinator.pushBuffer(buffer)
+        }
     }
 
-    private func copyPCMBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: source.frameCapacity) else {
-            return nil
+    private func makeCaptureBuffer(_ samples: ArraySlice<Float>) -> AVAudioPCMBuffer? {
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetSampleRate,
+            channels: 1,
+            interleaved: false
+        ), let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channelData = buffer.floatChannelData else { return nil }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            channelData[0].update(from: base, count: samples.count)
         }
-        copy.frameLength = source.frameLength
-        guard let sourceChannelData = source.floatChannelData,
-              let copiedChannelData = copy.floatChannelData else {
-            return nil
+        return buffer
+    }
+
+    /// Makes the started recognizer the current one, unless the recording stopped or changed meanwhile.
+    @available(iOS 26.0, *)
+    private func adoptLiveCoordinator(_ coordinator: AppleLiveTranscriptionCoordinator, for sessionID: UUID?) -> Bool {
+        liveForwardLock.withLock {
+            appleLiveStateLock.withLock {
+                guard isListening, activeCaptureSessionID == sessionID else { return false }
+                appleLiveCoordinatorBox = coordinator
+                liveForwardedSampleCount = 0
+                return true
+            }
         }
-        let channelCount = Int(source.format.channelCount)
-        let frameCount = Int(source.frameLength)
-        for channel in 0..<channelCount {
-            copiedChannelData[channel].update(from: sourceChannelData[channel], count: frameCount)
-        }
-        return copy
     }
 
     private func startAppleLiveSessionIfNeeded() async {
         // Start exactly one live analyzer session per recording start.
         // This removes the old per-tick session churn that caused UI stalls.
-        guard #available(iOS 26.0, *), selectedModelProvider == .appleModels else { return }
+        guard #available(iOS 26.0, *), selectedModelProvider == .appleModels, isListening else { return }
 
         guard beginAppleLiveSessionStartIfNeeded() else { return }
+        let captureSessionID = activeCaptureSessionID
 
         defer {
             endAppleLiveSessionStartIfNeeded()
         }
+
+        // Let the recording before this one finish first: both use the same speech files, and finishing
+        // releases them. Nothing said meanwhile is lost.
+        await appleLiveStateLock.withLock { liveFinalizationTask }?.value
 
         do {
             armAppleAdvancedPath()
@@ -1053,6 +1098,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                 ?? pendingLiveLockLanguage
                 ?? preferredDeviceSupportedLanguage()
                 ?? .english
+            await EnglishRecognition.shared.refresh()
             let localeHint = speechAnalyzerLocaleHint(for: language)
             sessionLog(
                 "apple_live_session_start",
@@ -1062,11 +1108,27 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                     "resolved_locale": localeHint?.identifier ?? "auto",
                     "engine": "dictationTranscriber",
                     "phase": "attempt",
+                    "canadian_files": EnglishRecognition.shared.canadianFiles,
+                    "canadian_download": EnglishRecognition.shared.canadianDownload,
                     "ios": ProcessInfo.processInfo.operatingSystemVersionString,
                     "elapsed_ms": "\(sttSessionStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0)"
                 ]
             )
-            _ = try await coordinator.start(localeHint: localeHint, ownerSessionID: activeCaptureSessionID)
+            let selection = try await coordinator.start(
+                localeHint: localeHint,
+                ownerSessionID: captureSessionID,
+                contextualStrings: contextualStrings
+            )
+            guard adoptLiveCoordinator(coordinator, for: captureSessionID) else {
+                // Stopped before the recognizer was ready: the full recording is transcribed instead.
+                sessionLog("apple_live_session_start", sessionID: captureSessionID, fields: ["phase": "discarded_after_stop"])
+                try? await coordinator.stop(finalize: false)
+                disarmAppleAdvancedPath()
+                return
+            }
+            sttLiveReadyMs = sttSessionStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) }
+            sttLiveLocaleIdentifier = selection.locale.identifier
+            forwardPendingAudioToLiveSession()
             sessionLog(
                 "apple_live_session_start",
                 fields: [
@@ -1078,9 +1140,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                     "elapsed_ms": "\(sttSessionStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0)"
                 ]
             )
-            appleLiveCoordinator = coordinator
         } catch {
             disarmAppleAdvancedPath()
+            guard activeCaptureSessionID == captureSessionID else { return }
             hasDisabledAdvancedLiveStreamForSession = true
             let nsError = error as NSError
             sessionLog(
@@ -1098,31 +1160,33 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         }
     }
 
-    private func finalizeAppleLiveSessionIfNeeded() async {
-        // Finalize once on stop so volatile tail is committed before UI close.
+    /// Hands the last audio to the live recognizer and starts finishing it. Safe to call more than once.
+    private func beginLiveFinalizationIfNeeded() {
         guard #available(iOS 26.0, *) else { return }
-
+        forwardPendingAudioToLiveSession()
         guard let coordinator = takeAppleLiveCoordinator() else { return }
-
-        do {
-            try await coordinator.stop(finalize: true)
-            disarmAppleAdvancedPath()
-            let language = liveLockedLanguage ?? lastLiveResolvedLanguage ?? preferredDeviceSupportedLanguage() ?? .english
-            let finalFromCoordinator = coordinator.latestLivePartial(language: language)?.text
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalFromHistory = getLastNonEmptyLiveTranscriptText()?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedFinalText: String?
-            if let finalFromCoordinator, !finalFromCoordinator.isEmpty {
-                resolvedFinalText = finalFromCoordinator
-            } else if let finalFromHistory, !finalFromHistory.isEmpty {
-                resolvedFinalText = finalFromHistory
-            } else {
-                resolvedFinalText = nil
-            }
-            setAppleLiveFinalText(resolvedFinalText)
-        } catch {
+        let sessionID = activeCaptureSessionID
+        let task = Task(priority: .userInitiated) { [weak self] () -> Void in
+            await self?.finalizeLiveSession(coordinator, sessionID: sessionID)
         }
+        appleLiveStateLock.withLock { liveFinalizationTask = task }
+    }
+
+    @available(iOS 26.0, *)
+    private func finalizeLiveSession(_ coordinator: AppleLiveTranscriptionCoordinator, sessionID: UUID?) async {
+        let startedAt = Date()
+        try? await coordinator.stop(finalize: true)
+        disarmAppleAdvancedPath()
+        // A new recording may have started meanwhile; this text must not end up in it.
+        guard activeCaptureSessionID == sessionID else { return }
+        sttLiveFinishMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        let language = liveLockedLanguage ?? lastLiveResolvedLanguage ?? preferredDeviceSupportedLanguage() ?? .english
+        let candidates = [coordinator.latestLivePartial(language: language)?.text, getLastNonEmptyLiveTranscriptText()]
+        setAppleLiveFinalText(
+            candidates
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+        )
     }
 
     private func latestAppleLivePartialResult(preferredLanguage: SupportedLanguage?) -> LivePartialResult? {
@@ -1176,10 +1240,8 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             }
             sessionLog("cleanup_complete", fields: ["mode": operationMode.rawValue])
         }
-        if #available(iOS 26.0, *),
-           appleLiveCoordinator != nil {
-            await finalizeAppleLiveSessionIfNeeded()
-        }
+        if isListening { stopListening() }
+        await appleLiveStateLock.withLock { liveFinalizationTask }?.value
         debugLogRuntimeConfiguration(reason: "final_transcribe", modeOverride: transcribeModeSnapshot)
         let finalRoute = resolvedFinalTranscriptionRoute()
         let preferredEngine = finalRoute.engine
@@ -1232,6 +1294,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                     "total_duration_s": String(format: "%.2f", totalDuration)
                 ]
             )
+            reportSession(result: "failure", mode: transcribeModeSnapshot, language: requestedLanguage, engine: finalEngine)
             throw error
         }
         debugTrace("transcribe end mode=\(transcribeModeSnapshot.rawValue) lang=\(finalResult.language.rawValue) chars=\(finalResult.text.count)")
@@ -1259,6 +1322,12 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                 "total_duration_s": String(format: "%.2f", totalDuration)
             ]
         )
+        reportSession(
+            result: finalResult.text.isEmpty ? "empty" : "success",
+            mode: transcribeModeSnapshot,
+            language: finalResult.language,
+            engine: finalEngine
+        )
         if let activeCaptureSessionID {
             lastSessionTranscribeCache = SessionTranscribeCache(
                 sessionID: activeCaptureSessionID,
@@ -1267,6 +1336,26 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             )
         }
         return finalResult
+    }
+
+    private func reportSession(result: String, mode: OperationMode, language: SupportedLanguage, engine: TranscriptionEngine) {
+        guard let onSessionReport else { return }
+        var report: [String: Any] = [
+            "result": result,
+            "mode": mode.rawValue,
+            "engine": engine.rawValue,
+            "app_language": language.rawValue,
+            "locale": sttLiveLocaleIdentifier ?? speechAnalyzerLocaleHint(for: language)?.identifier ?? "auto",
+            "recording_seconds": (currentBufferedAudioSeconds() * 10).rounded() / 10,
+            "used_fallback": sttFallbackOccurred,
+            "on_device_paused": isAppleAdvancedPathQuarantined()
+        ]
+        if sttFallbackOccurred {
+            report["fallback_reason"] = sttFallbackReason == "empty_result" ? "empty_result" : "error"
+        }
+        if let sttLiveReadyMs { report["live_ready_ms"] = sttLiveReadyMs }
+        if let sttLiveFinishMs { report["live_finish_ms"] = sttLiveFinishMs }
+        onSessionReport(report)
     }
 
     /// Lightweight partial transcription for live preview while recording.
@@ -1599,6 +1688,16 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Waits until the microphone delivers its first sound. Starting it can take about a second, and anything
+    /// said before then is never recorded. Returns false when recording ended meanwhile.
+    func waitForFirstAudio(timeout: TimeInterval = 2) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isListening, currentBufferedAudioSeconds() == 0, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        return isListening
+    }
+
     /// Current captured audio duration while recording.
     /// Used by live UI scheduler to avoid ultra-early partial decode churn.
     public func currentBufferedAudioSeconds() -> Double {
@@ -1697,8 +1796,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         return "available"
     }
 
-    private func isUsableTranscript(_ text: String) -> Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// Silence can come back as bare punctuation such as ". .", which is not speech.
+    static func isUsableTranscript(_ text: String) -> Bool {
+        text.rangeOfCharacter(from: .alphanumerics) != nil
     }
 
     private func transcribeFinalWithDictationTranscriber(preferredLanguage: SupportedLanguage?) async throws -> (text: String, language: SupportedLanguage) {
@@ -1706,7 +1806,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         sessionLog("engine_start", fields: ["engine": engineDisplayName(.dictationTranscriber), "mode": operationMode.rawValue])
         do {
             let dictationResult = try await transcribeWithDictationTranscriber(preferredLanguage: preferredLanguage)
-            if isUsableTranscript(dictationResult.text) {
+            if Self.isUsableTranscript(dictationResult.text) {
                 sttFinalEngineForSession = .dictationTranscriber
                 sessionLog(
                     "engine_success",
@@ -1726,12 +1826,15 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             debugTrace("fallback source=dictationTranscriber target=cloudAPI reason=empty_transcript")
         } catch {
             sttFallbackOccurred = true
-            sttFallbackReason = error.localizedDescription
+            sttFallbackReason = isNoSpeechError(error) ? "empty_result" : error.localizedDescription
             sessionLog("engine_error", fields: ["engine": engineDisplayName(.dictationTranscriber), "reason": error.localizedDescription])
+            if !isNoSpeechError(error) {
+                EnglishRecognition.shared.recognizerFailed(locale: speechAnalyzerLocaleHint(for: preferredLanguage))
+            }
             sessionLog("fallback_start", fields: ["from": engineDisplayName(.dictationTranscriber), "to": engineDisplayName(.cloudAPI), "reason": error.localizedDescription])
             debugTrace("fallback source=dictationTranscriber target=cloudAPI reason=\(error.localizedDescription)")
         }
-        return try await transcribeWithCloudAPI(preferredLanguage: preferredLanguage)
+        return try await transcribeWithCloudFallback(preferredLanguage: preferredLanguage)
     }
 
     private func transcribeFinalWithSpeechTranscriber(preferredLanguage: SupportedLanguage?) async throws -> (text: String, language: SupportedLanguage) {
@@ -1739,7 +1842,7 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         sessionLog("engine_start", fields: ["engine": engineDisplayName(.speechTranscriber), "mode": operationMode.rawValue])
         do {
             let transcriberResult = try await transcribeWithSpeechTranscriber(preferredLanguage: preferredLanguage)
-            if isUsableTranscript(transcriberResult.text) {
+            if Self.isUsableTranscript(transcriberResult.text) {
                 sttFinalEngineForSession = .speechTranscriber
                 sessionLog(
                     "engine_success",
@@ -1763,12 +1866,29 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
                 publishBackendStatus()
             }
             sttFallbackOccurred = true
-            sttFallbackReason = error.localizedDescription
+            sttFallbackReason = isNoSpeechError(error) ? "empty_result" : error.localizedDescription
             sessionLog("engine_error", fields: ["engine": engineDisplayName(.speechTranscriber), "reason": error.localizedDescription])
             sessionLog("fallback_start", fields: ["from": engineDisplayName(.speechTranscriber), "to": engineDisplayName(.cloudAPI), "reason": error.localizedDescription])
             debugTrace("fallback source=speechTranscriber target=cloudAPI reason=\(error.localizedDescription)")
         }
-        return try await transcribeWithCloudAPI(preferredLanguage: preferredLanguage)
+        return try await transcribeWithCloudFallback(preferredLanguage: preferredLanguage)
+    }
+
+    private func isNoSpeechError(_ error: Error) -> Bool {
+        if case TranscriptionEngineError.noFinalText = error { return true }
+        return false
+    }
+
+    /// Second try after on-device voice. When the phone already heard no speech, a cloud failure (such as no
+    /// internet) isn't the person's problem: the result is "no speech", not a technical error.
+    private func transcribeWithCloudFallback(preferredLanguage: SupportedLanguage?) async throws -> (text: String, language: SupportedLanguage) {
+        do {
+            return try await transcribeWithCloudAPI(preferredLanguage: preferredLanguage)
+        } catch {
+            sessionLog("fallback_failed", fields: ["engine": engineDisplayName(.cloudAPI), "reason": error.localizedDescription])
+            guard sttFallbackReason == "empty_result" else { throw error }
+            return ("", effectiveSessionLanguage(preferredLanguage: preferredLanguage))
+        }
     }
 
     private func transcribeFinalWithCloudAPI(preferredLanguage: SupportedLanguage?) async throws -> (text: String, language: SupportedLanguage) {
@@ -1803,6 +1923,11 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         if isListening { stopListening() }
         let audio = try await finalAudioForTranscriptionAsync()
         let languageHint = effectiveSessionLanguage(preferredLanguage: preferredLanguage)
+        let phoneHeardNothing = sttFallbackReason == "empty_result"
+        guard !SilentRecording.isSilent(audio, sampleRate: targetSampleRate, phoneHeardNothing: phoneHeardNothing) else {
+            sessionLog("cloud_skipped", fields: ["reason": "silent_recording"])
+            return ("", languageHint)
+        }
         let localeHint = speechAnalyzerLocaleHint(for: languageHint)
         let engine = CloudTranscriptionEngine()
         debugLogEngineSelection(
@@ -1820,7 +1945,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         )
         let resolvedLanguage = supportedLanguage(from: output.locale, fallback: languageHint)
         lastLiveResolvedLanguage = resolvedLanguage
-        return (output.text, resolvedLanguage)
+        sttFinalEngineForSession = .cloudAPI
+        let isSpeech = Self.isUsableTranscript(output.text) && !SilentRecording.isInvented(output.text, phoneHeardNothing: phoneHeardNothing)
+        return (isSpeech ? output.text : "", resolvedLanguage)
     }
 
     private func transcribeWithSpeechTranscriber(preferredLanguage: SupportedLanguage?) async throws -> (text: String, language: SupportedLanguage) {
@@ -2011,17 +2138,16 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         }
     }
 
-    // Prefer one stable regional locale per supported language to reduce
-    // analyzer locale churn; resolver will still fall back if unavailable.
     private func speechAnalyzerLocaleHint(for language: SupportedLanguage?) -> Locale? {
-        guard let language else { return nil }
         switch language {
         case .english:
-            return Locale(identifier: "en-US")
+            return EnglishRecognition.shared.locale
         case .spanish:
             return Locale(identifier: "es-MX")
         case .french:
             return Locale(identifier: "fr-CA")
+        case nil:
+            return nil
         }
     }
 
@@ -2354,7 +2480,10 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
 
         switch type {
         case .began:
+            guard isListening else { return }
             stopListening()
+            // Lets the recording screen finish with what was said before the call.
+            DispatchQueue.main.async { self.onSilenceAutoStopTriggered?() }
         case .ended:
             break
         @unknown default:
@@ -2362,4 +2491,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Closing the app from the background isn't a recognizer crash, so it must not pause on-device voice.
+    @objc
+    private func handleDidEnterBackground() {
+        disarmAppleAdvancedPath()
+    }
 }

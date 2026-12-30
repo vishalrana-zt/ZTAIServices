@@ -37,17 +37,8 @@ final class AppleLiveTranscriptionCoordinator {
         let firstResultElapsedMs: Int?
     }
 
-    private struct Entry {
-        let start: TimeInterval
-        let end: TimeInterval
-        let text: String
-        var isFinal: Bool
-    }
-
     private let stateLock = NSLock()
-    private var entries: [Entry] = []
-    private var latestFinalizationTime: TimeInterval = 0
-    private var latestWindowEnd: TimeInterval = 0
+    private var transcript = TranscriptAssembler()
     private var latestLocale: Locale = .current
     private enum LifecycleState: String {
         case idle
@@ -86,8 +77,10 @@ final class AppleLiveTranscriptionCoordinator {
     private var hasReceivedResult: Bool = false
     private var firstResultAt: Date?
     private let audioInputLogInterval: TimeInterval = 1.0
+    /// Longest wait for the last words after Stop. Past it, the best text so far is used.
+    private let finishTimeLimit: TimeInterval = 5
 
-    func start(localeHint: Locale?, ownerSessionID: UUID?) async throws -> EngineSelection {
+    func start(localeHint: Locale?, ownerSessionID: UUID?, contextualStrings: [String] = []) async throws -> EngineSelection {
         let sessionID = UUID()
         self.ownerSessionID = ownerSessionID
         sessionStartedAt = Date()
@@ -173,6 +166,7 @@ final class AppleLiveTranscriptionCoordinator {
                     )
                 }
                 analyzerInputFormat = expectedFormat
+                await SpeechContextHints.apply(contextualStrings, to: analyzer)
                 try await analyzer.prepareToAnalyze(in: expectedFormat)
                 self.analyzer = analyzer
                 self.latestLocale = resolved.locale
@@ -181,7 +175,7 @@ final class AppleLiveTranscriptionCoordinator {
                     guard let self else { return }
                     do {
                         for try await result in transcriber.results {
-                            guard self.isSessionActive(sessionID) else { return }
+                            guard self.acceptsResults(sessionID) else { return }
                             self.applyResult(
                                 range: result.range,
                                 resultsFinalizationTime: result.resultsFinalizationTime,
@@ -221,6 +215,7 @@ final class AppleLiveTranscriptionCoordinator {
                     )
                 }
                 analyzerInputFormat = expectedFormat
+                await SpeechContextHints.apply(contextualStrings, to: analyzer)
                 try await analyzer.prepareToAnalyze(in: expectedFormat)
                 self.analyzer = analyzer
                 self.latestLocale = resolved.locale
@@ -229,7 +224,7 @@ final class AppleLiveTranscriptionCoordinator {
                     guard let self else { return }
                     do {
                         for try await result in transcriber.results {
-                            guard self.isSessionActive(sessionID) else { return }
+                            guard self.acceptsResults(sessionID) else { return }
                             self.applyResult(
                                 range: result.range,
                                 resultsFinalizationTime: result.resultsFinalizationTime,
@@ -307,28 +302,13 @@ final class AppleLiveTranscriptionCoordinator {
 
     func latestLivePartial(language: SupportedLanguage) -> SpeechToTextManager.LivePartialResult? {
         stateLock.lock()
-        let sorted = entries.sorted { lhs, rhs in
-            if lhs.start == rhs.start { return lhs.end < rhs.end }
-            return lhs.start < rhs.start
-        }
-
-        let committed = sorted
-            .filter { $0.isFinal }
-            .map(\.text)
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let volatile = sorted
-            .filter { !$0.isFinal }
-            .map(\.text)
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let windowEnd = latestWindowEnd
-        let windowStart = max(0, latestFinalizationTime)
+        let committed = transcript.committedText
+        let volatile = transcript.volatileText
+        let rendered = transcript.fullText
+        let windowEnd = transcript.windowEnd
+        let windowStart = transcript.finalizedUpTo
         stateLock.unlock()
 
-        let rendered = join(committed: committed, volatile: volatile)
         guard !rendered.isEmpty else { return nil }
 
         let segments = [
@@ -351,15 +331,32 @@ final class AppleLiveTranscriptionCoordinator {
         guard let sessionID = lifecycleLock.withLock({ activeSessionID }) else {
             return
         }
+        if finalize {
+            // Let audio that is already queued reach the recognizer before the input is closed.
+            await withCheckedContinuation { continuation in
+                inputQueue.async { continuation.resume() }
+            }
+        }
         transitionLifecycle(to: .stopping, sessionID: sessionID, detail: "phase=stop_begin finalize=\(finalize)")
         inputContinuation?.finish()
         inputContinuation = nil
 
         if finalize, let analyzer {
-            do {
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            } catch {
-                logEvent("apple_live_error", fields: errorFields(error: error, phase: "stop_finalize"))
+            let resultsTask = self.resultsTask
+            let didFinish = await BoundedWait.run(seconds: finishTimeLimit) { [weak self] in
+                do {
+                    try await analyzer.finalizeAndFinishThroughEndOfInput()
+                } catch {
+                    guard let self else { return }
+                    self.logEvent("apple_live_error", fields: self.errorFields(error: error, phase: "stop_finalize"))
+                    return
+                }
+                // The last words arrive here, after finalizing.
+                await resultsTask?.value
+            }
+            if !didFinish {
+                logEvent("apple_live_error", fields: ["phase": "stop_finalize_timeout", "elapsed_ms": "\(elapsedMs())"])
+                Task { await analyzer.cancelAndFinishNow() }
             }
         }
 
@@ -491,41 +488,16 @@ final class AppleLiveTranscriptionCoordinator {
                 "segment_count": "1"
             ]
         )
-        let start = max(0, seconds(range.start))
-        let end = max(start, seconds(range.end))
-        let finalization = max(0, seconds(resultsFinalizationTime))
-        let normalizedText = String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-
-        stateLock.lock()
-        latestLocale = locale
-        latestFinalizationTime = max(latestFinalizationTime, finalization)
-        latestWindowEnd = max(latestWindowEnd, end)
-
-        entries.removeAll { existing in
-            let overlaps = existing.start < end && start < existing.end
-            if !overlaps { return false }
-            return !existing.isFinal || existing.end > finalization
-        }
-
-        if !normalizedText.isEmpty {
-            entries.append(
-                Entry(
-                    start: start,
-                    end: end,
-                    text: normalizedText,
-                    isFinal: isFinal || finalization >= end - 0.0001
-                )
+        stateLock.withLock {
+            latestLocale = locale
+            transcript.apply(
+                start: seconds(range.start),
+                end: seconds(range.end),
+                finalizedUpTo: seconds(resultsFinalizationTime),
+                text: String(text.characters),
+                isFinal: isFinal
             )
         }
-
-        entries = entries.map { entry in
-            var updated = entry
-            if updated.end <= finalization + 0.0001 {
-                updated.isFinal = true
-            }
-            return updated
-        }
-        stateLock.unlock()
     }
 
     private func seconds(_ time: CMTime) -> TimeInterval {
@@ -533,19 +505,9 @@ final class AppleLiveTranscriptionCoordinator {
         return CMTimeGetSeconds(time)
     }
 
-    private func join(committed: String, volatile: String) -> String {
-        let prefix = committed.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tail = volatile.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prefix.isEmpty else { return tail }
-        guard !tail.isEmpty else { return prefix }
-        return prefix + " " + tail
-    }
-
     private func resetTranscriptState() {
         stateLock.lock()
-        entries.removeAll()
-        latestFinalizationTime = 0
-        latestWindowEnd = 0
+        transcript = TranscriptAssembler()
         stateLock.unlock()
     }
 
@@ -607,6 +569,14 @@ final class AppleLiveTranscriptionCoordinator {
     private func isSessionActive(_ sessionID: UUID) -> Bool {
         lifecycleLock.withLock {
             activeSessionID == sessionID && (lifecycleState == .starting || lifecycleState == .running)
+        }
+    }
+
+    /// Also true while stopping: the last words are recognized after the audio ends.
+    private func acceptsResults(_ sessionID: UUID) -> Bool {
+        lifecycleLock.withLock {
+            activeSessionID == sessionID
+                && (lifecycleState == .starting || lifecycleState == .running || lifecycleState == .stopping)
         }
     }
 

@@ -16,7 +16,7 @@ final class DictationTranscriberEngine: FinalTranscriptionEngine {
         }
 
         let transcriber = DictationTranscriber(locale: locale, preset: .progressiveLongDictation)
-        try await prepareAssets(for: transcriber)
+        try await prepareAssets(for: transcriber, locale: locale)
 
         let fileURL = try writeAudioToTemporaryFile(audio: request.audio, sampleRate: request.sampleRate)
         defer { try? FileManager.default.removeItem(at: fileURL) }
@@ -26,14 +26,18 @@ final class DictationTranscriberEngine: FinalTranscriptionEngine {
         let audioFile = try AVAudioFile(forReading: fileURL)
 
         let resultsTask = Task<String, Error> {
-            var latest = ""
+            // Each result covers one stretch of the recording, so they are put together, not replaced.
+            var transcript = TranscriptAssembler()
             for try await result in transcriber.results {
-                let candidate = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !candidate.isEmpty {
-                    latest = candidate
-                }
+                transcript.apply(
+                    start: result.range.start.seconds,
+                    end: result.range.end.seconds,
+                    finalizedUpTo: result.resultsFinalizationTime.isNumeric ? result.resultsFinalizationTime.seconds : 0,
+                    text: String(result.text.characters),
+                    isFinal: result.isFinal
+                )
             }
-            return latest
+            return transcript.fullText
         }
 
         let lastSampleTime = try await analyzer.analyzeSequence(from: audioFile)
@@ -69,10 +73,16 @@ final class DictationTranscriberEngine: FinalTranscriptionEngine {
         }
     }
 
-    private func prepareAssets(for transcriber: DictationTranscriber) async throws {
-        if let installationRequest = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+    private func prepareAssets(for transcriber: DictationTranscriber, locale: Locale) async throws {
+        guard let installationRequest = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else {
+            return
+        }
+        // iOS also asks for this when the files are already on the phone, and is then done at once. A real download
+        // can take long or never come, so the caller uses cloud voice and the files are there for a later recording.
+        let isReady = await BackgroundDownloads.speechFiles.start(locale.identifier, waitingUpTo: 1) {
             try await installationRequest.downloadAndInstall()
         }
+        guard isReady else { throw TranscriptionEngineError.engineUnavailable }
     }
 
     private func writeAudioToTemporaryFile(audio: [Float], sampleRate: Double) throws -> URL {

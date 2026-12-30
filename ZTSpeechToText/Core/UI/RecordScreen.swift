@@ -553,6 +553,14 @@ struct RecordScreen: View {
             return
         }
 
+        // Keep "Starting" until sound really arrives, so nobody speaks before the microphone is on.
+        guard await manager.waitForFirstAudio() else {
+            uiPhase = .idle
+            recordingStartedAt = nil
+            errorMessage = SpeechToTextManager.STTError.audioSessionFailure.localizedDescription
+            return
+        }
+
         recordingStartedAt = Date()
         displayedRecordingSeconds = 0
         startRecordingUITimer()
@@ -582,13 +590,7 @@ struct RecordScreen: View {
         let shouldUseLiveFinalization = isLiveTranscriptionEnabled
         Task { @MainActor in
             await stopManagerListeningAsync()
-            if shouldUseLiveFinalization {
-                await emitFinalFromLiveSessionIfAvailable()
-                onProcessingCompleted?()
-                uiPhase = .idle
-            } else {
-                await transcribeCurrentRecording()
-            }
+            await transcribeCurrentRecording(isLive: shouldUseLiveFinalization)
         }
     }
 
@@ -632,33 +634,18 @@ struct RecordScreen: View {
         }
     }
 
+    /// Always ends with text or a message, never with a panel that just closes.
     @MainActor
-    private func emitFinalFromLiveSessionIfAvailable() async {
-        // Live mode should still emit one final commit event when recording stops.
-        do {
-            let result = try await manager.transcribe(preferredLanguage: preferredLanguage)
-            let cleaned = cleanedTranscript(result.text)
-            guard !cleaned.isEmpty else { return }
-            transcript = cleaned
-            bestLiveTranscriptForSession = cleaned
-            onTranscriptReady?(activeSessionID, cleaned)
-        } catch {
-        }
-    }
-
-    @MainActor
-    private func transcribeCurrentRecording() async {
-        uiPhase = .transcribing
+    private func transcribeCurrentRecording(isLive: Bool) async {
+        // Live dictation already shows the text, so it stays on "Wrapping up".
+        if !isLive { uiPhase = .transcribing }
         defer { uiPhase = .idle }
         do {
             let result = try await transcribeWithTimeout(seconds: 90)
-            let cleaned = cleanedTranscript(result.text)
+            let final = cleanedTranscript(result.text)
+            let cleaned = final.isEmpty ? liveTranscriptFallback : final
             guard !cleaned.isEmpty else {
-                if maxMicLevelDuringSession < 0.04 {
-                    errorMessage = ZTAIServiceLocalizer.localized("err_no_speech_detected")
-                } else {
-                    errorMessage = ZTAIServiceLocalizer.localized("err_no_clear_speech")
-                }
+                errorMessage = noSpeechMessage
                 return
             }
             transcript = cleaned
@@ -667,8 +654,7 @@ struct RecordScreen: View {
             onProcessingCompleted?()
         } catch {
             let message = error.localizedDescription
-            let fallbackSource = bestLiveTranscriptForSession.isEmpty ? transcript : bestLiveTranscriptForSession
-            let fallback = cleanedTranscript(fallbackSource)
+            let fallback = liveTranscriptFallback
             if !fallback.isEmpty {
                 onTranscriptReady?(activeSessionID, fallback)
                 onProcessingCompleted?()
@@ -681,6 +667,14 @@ struct RecordScreen: View {
                 errorMessage = message
             }
         }
+    }
+
+    private var liveTranscriptFallback: String {
+        cleanedTranscript(bestLiveTranscriptForSession.isEmpty ? transcript : bestLiveTranscriptForSession)
+    }
+
+    private var noSpeechMessage: String {
+        ZTAIServiceLocalizer.localized(maxMicLevelDuringSession < 0.04 ? "err_no_speech_detected" : "err_no_clear_speech")
     }
 
     private actor TimeoutGate {
@@ -734,18 +728,12 @@ struct RecordScreen: View {
         uiPhase = .finishing
         finalizeRecordingSessionMetadata()
         guard lastRecordingDuration >= minimumRecordingDuration else {
-            errorMessage = "Recording is too short. Speak a bit longer, then tap Stop."
+            errorMessage = ZTAIServiceLocalizer.localized("err_recording_too_short")
             uiPhase = .idle
             return
         }
         await stopManagerListeningAsync()
-        if isLiveTranscriptionEnabled {
-            await emitFinalFromLiveSessionIfAvailable()
-            onProcessingCompleted?()
-            uiPhase = .idle
-            return
-        }
-        await transcribeCurrentRecording()
+        await transcribeCurrentRecording(isLive: isLiveTranscriptionEnabled)
     }
 
     @MainActor
