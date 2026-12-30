@@ -27,10 +27,28 @@ enum SilentRecording {
     /// True when the whole cloud result is one of its known made-up sentences.
     static func isInvented(_ text: String, phoneHeardNothing: Bool = false) -> Bool {
         let words = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        let known = ["thank you for watching", "thanks for watching", "you"]
+        let sentence = words.joined(separator: " ")
+        // Video endings and subtitle credits. The cloud words them in many ways, so any short text that
+        // ends with one counts, such as "La vidéo se termine, merci d'avoir regardé".
+        let endings = [
+            "thank you for watching", "thanks for watching",
+            "merci d avoir regardé", "merci d avoir regardé cette vidéo", "sous titrage société radio canada",
+            "gracias por ver el video", "gracias por ver el vídeo",
+            "amara org"
+        ]
+        if words.count <= 12, endings.contains(where: sentence.hasSuffix) { return true }
         // Someone may really say these, so they only count when the phone heard nothing.
         let likely = phoneHeardNothing ? ["thank you", "the end", "bye", "bye bye"] : []
-        return (known + likely).contains(words.joined(separator: " "))
+        return (["you"] + likely).contains(sentence)
+    }
+
+    /// True for a long text that mostly repeats itself, such as "take these electro, take these electro, …",
+    /// which the cloud makes up from loud noise.
+    static func isLooping(_ text: String) -> Bool {
+        let words = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        guard words.count >= 20 else { return false }
+        let phrases = (0...(words.count - 3)).map { words[$0..<($0 + 3)].joined(separator: " ") }
+        return Set(phrases).count * 2 < phrases.count
     }
 
     /// Loudness in dB of each 0.1 s.

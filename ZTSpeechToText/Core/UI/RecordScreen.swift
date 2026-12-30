@@ -32,6 +32,8 @@ struct RecordScreen: View {
     private let onProcessingCompleted: (() -> Void)?
     private let onCloseRequested: (() -> Void)?
     private let onRecordingStateChanged: ((Bool) -> Void)?
+    private let nothingAddedMessage: String?
+    private let onTypeInstead: (() -> Void)?
     private let minimumRecordingDuration: TimeInterval = 0.45
     private let blankAudioRegex = try! NSRegularExpression(
         pattern: #"\[\s*blank_audio\s*\]"#,
@@ -77,6 +79,9 @@ struct RecordScreen: View {
     @State private var uiPhase: RecordingUIPhase = .idle
     @State private var transcript = ""
     @State private var errorMessage: String?
+    @State private var isTooNoisy = false
+    @State private var wasTooNoisy = false
+    @State private var showsTooNoisyResult = false
     @State private var recordingStartedAt: Date?
     @State private var lastRecordingDuration: TimeInterval = 0
     @State private var micLevel: CGFloat = 0
@@ -117,11 +122,13 @@ struct RecordScreen: View {
         livePartialMaxAudioSeconds: Double = 12.0,
         livePartialMinimumAudioSeconds: Double = 0.8,
         livePollingIntervalNanoseconds: UInt64 = 1_200_000_000,
+        nothingAddedMessage: String? = nil,
         onLiveTranscriptChanged: ((LiveTranscriptPartial) -> Void)? = nil,
         onTranscriptReady: ((UUID, String) -> Void)? = nil,
         onProcessingCompleted: (() -> Void)? = nil,
         onCloseRequested: (() -> Void)? = nil,
-        onRecordingStateChanged: ((Bool) -> Void)? = nil
+        onRecordingStateChanged: ((Bool) -> Void)? = nil,
+        onTypeInstead: (() -> Void)? = nil
     ) {
         self.autoStartOnAppear = autoStartOnAppear
         self.preferredLanguage = preferredLanguage
@@ -135,133 +142,17 @@ struct RecordScreen: View {
         self.onProcessingCompleted = onProcessingCompleted
         self.onCloseRequested = onCloseRequested
         self.onRecordingStateChanged = onRecordingStateChanged
+        self.nothingAddedMessage = nothingAddedMessage
+        self.onTypeInstead = onTypeInstead
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: isPad ? 12 : 10) {
-            HStack(spacing: headerSpacing) {
-                MicStatusOrb(
-                    isListening: isListening,
-                    isTranscribing: isTranscribing,
-                    level: micLevel
-                )
-
-                ZStack(alignment: .leading) {
-                    if isListening {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(formatDuration(seconds: displayedRecordingSeconds))
-                                .font(.title2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(.red)
-                            if !hasLoggedFirstLiveText {
-                                Text(ZTAIServiceLocalizer.localized("lbl_listening"))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } else if isTranscribing || ((isAutoStartingRecording || isStoppingRecording) && showDeferredTransitionStatus) {
-                        HStack(spacing: 8) {
-                            Text(statusText)
-                                .font(statusFont)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            if isTranscribing || isStoppingRecording {
-                                Text(formattedRecordingDuration)
-                                    .font(timeFont)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    } else if isAutoStartingRecording || isStoppingRecording {
-                        Text(" ")
-                            .font(statusFont)
-                    } else {
-                        idlePromptText
-                            .font(statusFont)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                // Instant switch — no cross-fade between states so two labels
-                // never appear simultaneously during the recording→processing transition.
-                .transaction { $0.animation = nil }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: isPad ? 32 : 28, alignment: .leading)
-
-                Spacer(minLength: isPad ? 8 : 4)
-
-                if ZTAIModelBadgeKind.isAppleSpeechAnalyzerAvailable {
-                    ZTAIModelBadge(kind: .appleSpeechAnalyzer)
-                }
-
-                Button(action: {
-                    if isListening {
-                        handleStopTapped()
-                    } else {
-                        Task { await toggleRecording() }
-                    }
-                }) {
-                    HStack(spacing: 6) {
-                        if isTranscribing || isAutoStartingRecording || isStoppingRecording {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Color.accentColor)
-                                .scaleEffect(1.2)
-                                .frame(width: 20, height: 20)
-                            Text(
-                                isTranscribing
-                                ? ZTAIServiceLocalizer.localized("lbl_processing")
-                                : (isStoppingRecording ? ZTAIServiceLocalizer.localized("lbl_stopping") : ZTAIServiceLocalizer.localized("lbl_starting"))
-                            )
-                                .font(statusFont)
-                                .lineLimit(1)
-                        } else {
-                            Image(systemName: isListening ? "stop.fill" : "play.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(isListening ? ZTAIServiceLocalizer.localized("btn_stop") : ZTAIServiceLocalizer.localized("btn_speak_now"))
-                                .font(statusFont)
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundColor((isTranscribing || isAutoStartingRecording || isStoppingRecording) ? .secondary : .white)
-                    .padding(.horizontal, actionButtonHorizontalPadding)
-                    .padding(.vertical, actionButtonVerticalPadding)
-                    .background(
-                        (isTranscribing || isAutoStartingRecording || isStoppingRecording)
-                            ? Color.accentColor.opacity(0.18)
-                            : (isListening ? Color.red : Color.accentColor),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(
-                                (isTranscribing || isAutoStartingRecording || isStoppingRecording) ? Color.accentColor.opacity(0.45) : Color.clear,
-                                lineWidth: 1
-                            )
-                    )
-                }
-                .allowsHitTesting(
-                    !(isTranscribing || isAutoStartingRecording || isStoppingRecording)
-                        && !isRecordingTransitionInFlight
-                        && !stopTapCoolingDown
-                )
-                .animation(phaseAnimation, value: uiPhase)
-                .animation(phaseAnimation, value: showDeferredTransitionStatus)
-
-                if shouldShowInlineCloseButton {
-                    Button(action: requestClose) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(Color.secondary.opacity(0.85))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(ZTAIServiceLocalizer.localized("btn_cancel")))
-                    .padding(.leading, 2)
-                }
+            if showsTooNoisyResult {
+                tooNoisyResult
+            } else {
+                recordingRow
             }
-            .padding(.horizontal, isPad ? 2 : 0)
 
             if showsLiveTranscriptionToggle && isOnDeviceLiveStreamingAvailable {
                 Toggle(ZTAIServiceLocalizer.localized("lbl_live_transcription"), isOn: $isLiveTranscriptionEnabled)
@@ -282,7 +173,8 @@ struct RecordScreen: View {
                     ListeningWaveformView(
                         isListening: isListening,
                         isTranscribing: isTranscribing,
-                        level: micLevel
+                        level: micLevel,
+                        recordingColor: isTooNoisy ? Self.noiseColor : .red
                     )
                     .frame(maxWidth: .infinity)
                 }
@@ -336,6 +228,10 @@ struct RecordScreen: View {
                         maxMicLevelDuringSession = max(maxMicLevelDuringSession, target)
                     }
                 }
+            }
+            manager.onTooNoisyChange = { isNoisy in
+                isTooNoisy = isNoisy
+                if isNoisy { wasTooNoisy = true }
             }
             manager.onSilenceAutoStopTriggered = {
                 Task { await handleManagerAutoStop() }
@@ -391,6 +287,7 @@ struct RecordScreen: View {
                 self.manager.stopListening()
             }
             manager.onAudioLevelChange = nil
+            manager.onTooNoisyChange = nil
             manager.onSilenceAutoStopTriggered = nil
             manager.onBackendStatusChange = nil
             micLevel = 0
@@ -400,6 +297,191 @@ struct RecordScreen: View {
             showDeferredTransitionStatus = false
             uiPhase = .idle
         }
+    }
+
+    /// Dark enough to read on the light panel, and bright on the dark one.
+    private static let noiseColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? .systemOrange : UIColor(red: 0.6, green: 0.35, blue: 0, alpha: 1)
+    })
+
+    private var tooNoisyResult: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ZTAIServiceLocalizer.localized("lbl_too_noisy_to_hear_you"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(nothingAddedMessage ?? ZTAIServiceLocalizer.localized("msg_nothing_added"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(action: requestClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.secondary.opacity(0.85))
+                }
+                .accessibilityLabel(Text(ZTAIServiceLocalizer.localized("btn_cancel")))
+            }
+            HStack(spacing: 8) {
+                Button {
+                    Task { await toggleRecording() }
+                } label: {
+                    Label(ZTAIServiceLocalizer.localized("btn_try_again"), systemImage: "mic.fill")
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                if let onTypeInstead {
+                    Button(action: onTypeInstead) {
+                        Label(ZTAIServiceLocalizer.localized("btn_type_instead"), systemImage: "keyboard")
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .overlay(Capsule().stroke(Color(.separator), lineWidth: 1))
+                            .contentShape(Capsule())
+                    }
+                }
+            }
+            .font(statusFont)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .buttonStyle(.plain)
+        .padding(4)
+    }
+
+    private var recordingRow: some View {
+        HStack(spacing: headerSpacing) {
+            MicStatusOrb(
+                isListening: isListening,
+                isTranscribing: isTranscribing,
+                level: micLevel
+            )
+
+            ZStack(alignment: .leading) {
+                if isListening {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(formatDuration(seconds: displayedRecordingSeconds))
+                            .font(.title2.monospacedDigit().weight(.bold))
+                            .foregroundStyle(.red)
+                        if isTooNoisy {
+                            Text(ZTAIServiceLocalizer.localized("msg_too_noisy_move_closer"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Self.noiseColor)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if !hasLoggedFirstLiveText {
+                            Text(ZTAIServiceLocalizer.localized("lbl_listening"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if isTranscribing || ((isAutoStartingRecording || isStoppingRecording) && showDeferredTransitionStatus) {
+                    HStack(spacing: 8) {
+                        Text(statusText)
+                            .font(statusFont)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        if isTranscribing || isStoppingRecording {
+                            Text(formattedRecordingDuration)
+                                .font(timeFont)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                } else if isAutoStartingRecording || isStoppingRecording {
+                    Text(" ")
+                        .font(statusFont)
+                } else {
+                    idlePromptText
+                        .font(statusFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            // Instant switch — no cross-fade between states so two labels
+            // never appear simultaneously during the recording→processing transition.
+            .transaction { $0.animation = nil }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: isPad ? 32 : 28, alignment: .leading)
+
+            Spacer(minLength: isPad ? 8 : 4)
+
+            if ZTAIModelBadgeKind.isAppleSpeechAnalyzerAvailable {
+                ZTAIModelBadge(kind: .appleSpeechAnalyzer)
+            }
+
+            Button(action: {
+                if isListening {
+                    handleStopTapped()
+                } else {
+                    Task { await toggleRecording() }
+                }
+            }) {
+                HStack(spacing: 6) {
+                    if isTranscribing || isAutoStartingRecording || isStoppingRecording {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color.accentColor)
+                            .scaleEffect(1.2)
+                            .frame(width: 20, height: 20)
+                        Text(
+                            isTranscribing
+                            ? ZTAIServiceLocalizer.localized("lbl_processing")
+                            : (isStoppingRecording ? ZTAIServiceLocalizer.localized("lbl_stopping") : ZTAIServiceLocalizer.localized("lbl_starting"))
+                        )
+                            .font(statusFont)
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: isListening ? "stop.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(isListening ? ZTAIServiceLocalizer.localized("btn_stop") : ZTAIServiceLocalizer.localized("btn_speak_now"))
+                            .font(statusFont)
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundColor((isTranscribing || isAutoStartingRecording || isStoppingRecording) ? .secondary : .white)
+                .padding(.horizontal, actionButtonHorizontalPadding)
+                .padding(.vertical, actionButtonVerticalPadding)
+                .background(
+                    (isTranscribing || isAutoStartingRecording || isStoppingRecording)
+                        ? Color.accentColor.opacity(0.18)
+                        : (isListening ? Color.red : Color.accentColor),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            (isTranscribing || isAutoStartingRecording || isStoppingRecording) ? Color.accentColor.opacity(0.45) : Color.clear,
+                            lineWidth: 1
+                        )
+                )
+            }
+            .allowsHitTesting(
+                !(isTranscribing || isAutoStartingRecording || isStoppingRecording)
+                    && !isRecordingTransitionInFlight
+                    && !stopTapCoolingDown
+            )
+            .animation(phaseAnimation, value: uiPhase)
+            .animation(phaseAnimation, value: showDeferredTransitionStatus)
+
+            if shouldShowInlineCloseButton {
+                Button(action: requestClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.secondary.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(ZTAIServiceLocalizer.localized("btn_cancel")))
+                .padding(.leading, 2)
+            }
+        }
+        .padding(.horizontal, isPad ? 2 : 0)
     }
 
     private var isListening: Bool { uiPhase == .recording }
@@ -490,6 +572,7 @@ struct RecordScreen: View {
     @MainActor
     private func toggleRecording() async {
         errorMessage = nil
+        showsTooNoisyResult = false
 
         if isListening {
             handleStopTapped()
@@ -526,6 +609,8 @@ struct RecordScreen: View {
         lastForwardedLiveText = ""
         lastForwardedLiveAt = .distantPast
         maxMicLevelDuringSession = 0
+        isTooNoisy = false
+        wasTooNoisy = false
         activeSessionID = UUID()
         // Ensure no stale live loop is still running before a fresh start.
         stopLiveTranscription()
@@ -645,7 +730,11 @@ struct RecordScreen: View {
             let final = cleanedTranscript(result.text)
             let cleaned = final.isEmpty ? liveTranscriptFallback : final
             guard !cleaned.isEmpty else {
-                errorMessage = noSpeechMessage
+                if wasTooNoisy {
+                    showsTooNoisyResult = true
+                } else {
+                    errorMessage = noSpeechMessage
+                }
                 return
             }
             transcript = cleaned
@@ -1080,6 +1169,7 @@ private struct ListeningWaveformView: View {
     let isListening: Bool
     let isTranscribing: Bool
     let level: CGFloat
+    let recordingColor: Color
 
     var body: some View {
         GeometryReader { proxy in
@@ -1104,7 +1194,7 @@ private struct ListeningWaveformView: View {
                 let barHeight = min(24, 6 + (boost * 16))
                 let neutralOpacity = isTranscribing ? (0.25 + (0.2 * pulse)) : 0.3
                 let barColor = isListening
-                    ? Color.red
+                    ? recordingColor
                     : (isTranscribing
                         ? Color.secondary.opacity(0.22 + (0.14 * pulse))
                         : Color.secondary.opacity(neutralOpacity))

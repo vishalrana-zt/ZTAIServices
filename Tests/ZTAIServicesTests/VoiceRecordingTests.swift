@@ -218,4 +218,69 @@ final class VoiceRecordingTests: XCTestCase {
         XCTAssertFalse(SilentRecording.isInvented("Thank you."))
         XCTAssertTrue(SilentRecording.isInvented("Thank you.", phoneHeardNothing: true))
     }
+
+    // MARK: Too noisy
+
+    /// Three words with pauses, `voice` dB loud, over steady noise.
+    private func speech(voice: Float, noise: Float, seconds: Int = 4) -> [Float] {
+        (0..<(seconds * 16_000)).map { index in
+            let isWord = (index / 4_800) % 2 == 0
+            let wave = sin(Float(index) * 0.2) * sqrt(2)
+            let hiss = sin(Float(index) * 1.7) * sqrt(2)
+            return (isWord ? wave * pow(10, voice / 20) : 0) + hiss * pow(10, noise / 20)
+        }
+    }
+
+    private func warns(_ samples: [Float]) -> Bool {
+        var noise = BackgroundNoise(sampleRate: 16_000)
+        var didWarn = false
+        // In the small pieces the microphone delivers.
+        for start in stride(from: 0, to: samples.count, by: 341) {
+            if noise.add(Array(samples[start..<min(start + 341, samples.count)])) == true { didWarn = true }
+        }
+        return didWarn
+    }
+
+    func testNoiseWarningOnlyWhenNoiseIsAboutAsLoudAsTheVoice() {
+        XCTAssertFalse(warns(speech(voice: -38, noise: -72)), "quiet room")
+        XCTAssertFalse(warns(speech(voice: -38, noise: -50)), "some noise")
+        XCTAssertTrue(warns(speech(voice: -38, noise: -40)), "loud noise")
+        XCTAssertFalse(warns(speech(voice: -20, noise: -40)), "speaking close to the phone")
+        XCTAssertFalse(warns(speech(voice: -200, noise: -72)), "nobody speaks in a quiet room")
+    }
+
+    func testNoiseWarningGoesAwayWhenTheVoiceIsCloser() {
+        var noise = BackgroundNoise(sampleRate: 16_000)
+        _ = noise.add(speech(voice: -38, noise: -40))
+        XCTAssertTrue(noise.isTooLoud)
+        XCTAssertEqual(noise.add(speech(voice: -20, noise: -40)), false)
+        XCTAssertFalse(noise.isTooLoud)
+    }
+
+    func testInventedVideoEndingsAreRecognisedInEveryLanguage() {
+        XCTAssertTrue(SilentRecording.isInvented("la vidéo se termine, merci d'avoir regardé"))
+        XCTAssertTrue(SilentRecording.isInvented("Merci d’avoir regardé cette vidéo !"))
+        XCTAssertTrue(SilentRecording.isInvented("Sous-titrage Société Radio-Canada"))
+        XCTAssertTrue(SilentRecording.isInvented("¡Gracias por ver el video!"))
+        XCTAssertTrue(SilentRecording.isInvented("Subtítulos realizados por la comunidad de Amara.org"))
+        XCTAssertFalse(SilentRecording.isInvented("Merci, le client a regardé la pompe"))
+        XCTAssertFalse(SilentRecording.isInvented("Gracias por ver el sistema de rociadores conmigo"))
+        XCTAssertFalse(SilentRecording.isInvented("Customer was watching the test, thank you for the help"))
+    }
+
+    func testLoopingCloudTextIsRecognised() {
+        let loop = "In case these things actually happen. " + String(repeating: "Take these electro, ", count: 12)
+        XCTAssertTrue(SilentRecording.isLooping(loop))
+        XCTAssertFalse(SilentRecording.isLooping("Sprinkler head replaced, sprinkler head replaced, sprinkler head replaced"))
+        XCTAssertFalse(SilentRecording.isLooping("Backflow preventer passed. Fire pump passed. Tamper switch passed. "
+            + "Flow switch passed. Main drain passed. Inspector test valve passed. Control valve passed."))
+        XCTAssertFalse(SilentRecording.isLooping(""))
+    }
+
+    @MainActor
+    func testEveryFieldHasItsOwnMessage() {
+        let messages = ZTAIVoiceField.allCases.map(\.nothingAddedMessage)
+        XCTAssertEqual(Set(messages).count, messages.count)
+        XCTAssertFalse(messages.contains { $0.hasPrefix("msg_") })
+    }
 }

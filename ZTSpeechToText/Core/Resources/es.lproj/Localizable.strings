@@ -181,3 +181,22 @@
 "lbl_autofill_fields_filled_one" = "1 campo completado";
 "lbl_autofill_fields_filled" = "%d campos completados";
 "lbl_autofill_form_restored" = "Autocompletado deshecho";
+
+// Voice: too noisy
+"msg_too_noisy_move_closer" = "Mucho ruido, acércate más";
+"lbl_too_noisy_to_hear_you" = "Hay demasiado ruido para oírte";
+"btn_try_again" = "Reintentar";
+"btn_type_instead" = "Escribir";
+"msg_nothing_added" = "No se agregó nada.";
+"msg_nothing_added_ticket_description" = "No se agregó nada a la descripción del ticket.";
+"msg_nothing_added_visit_description" = "No se agregó nada a la descripción de la visita.";
+"msg_nothing_added_location_notes" = "No se agregó nada a las notas de la ubicación.";
+"msg_nothing_added_note" = "No se agregó nada a la nota.";
+"msg_nothing_added_service_summary" = "No se agregó nada al resumen del servicio.";
+"msg_nothing_added_line_item_description" = "No se agregó nada a la descripción del artículo.";
+"msg_nothing_added_asset_notes" = "No se agregó nada a las notas del activo.";
+"msg_nothing_added_equipment_notes" = "No se agregó nada a las notas del equipo.";
+"msg_nothing_added_deficiency_notes" = "No se agregó nada a las notas de la deficiencia.";
+"msg_nothing_added_recommendation" = "No se agregó nada a la recomendación.";
+"msg_nothing_added_notes_for_customer" = "No se agregó nada a las notas para el cliente.";
+"msg_nothing_added_time_card_description" = "No se agregó nada a la descripción de la tarjeta de tiempo.";

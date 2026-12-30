@@ -11,6 +11,8 @@ public struct LiveAwareTextView: UIViewRepresentable {
     /// provides a Done button — the built-in toolbar conflicts with IQKeyboardManager's
     /// keyboard-frame calculations, causing the view to scroll 44 px short of the keyboard.
     public let showDoneToolbar: Bool
+    /// Opens the keyboard when it changes, as soon as the editor is enabled.
+    public let keyboardRequest: Int
 
     public init(
         text: Binding<String>,
@@ -18,6 +20,7 @@ public struct LiveAwareTextView: UIViewRepresentable {
         shouldShowLiveCaret: Bool,
         textStyle: UIFont.TextStyle = .callout,
         showDoneToolbar: Bool = true,
+        keyboardRequest: Int = 0,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self._text = text
@@ -25,6 +28,7 @@ public struct LiveAwareTextView: UIViewRepresentable {
         self.shouldShowLiveCaret = shouldShowLiveCaret
         self.textStyle = textStyle
         self.showDoneToolbar = showDoneToolbar
+        self.keyboardRequest = keyboardRequest
         self.onEditingChanged = onEditingChanged
     }
 
@@ -64,6 +68,11 @@ public struct LiveAwareTextView: UIViewRepresentable {
         uiView.textColor = .label
         uiView.tintColor = .systemBlue
 
+        if context.coordinator.handledKeyboardRequest != keyboardRequest, context.environment.isEnabled {
+            context.coordinator.handledKeyboardRequest = keyboardRequest
+            DispatchQueue.main.async { uiView.becomeFirstResponder() }
+        }
+
         if shouldAutoScrollLiveInsertion {
             context.coordinator.scrollToEnd(uiView)
         }
@@ -71,6 +80,7 @@ public struct LiveAwareTextView: UIViewRepresentable {
 
     public final class Coordinator: NSObject, UITextViewDelegate {
         var parent: LiveAwareTextView
+        var handledKeyboardRequest: Int
         private weak var textView: UITextView?
         private var caretTimer: Timer?
         private var liveCaretVisible = false
@@ -83,6 +93,7 @@ public struct LiveAwareTextView: UIViewRepresentable {
 
         init(_ parent: LiveAwareTextView) {
             self.parent = parent
+            handledKeyboardRequest = parent.keyboardRequest
         }
 
         deinit {

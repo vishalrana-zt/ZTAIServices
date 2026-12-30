@@ -175,7 +175,8 @@ public struct ZTAIAssistedTextSectionHostView: View {
             showMicButton: showMicButton,
             showCleanupButton: showCleanupButton,
             reserveBottomActionSpaceWhenButtonsHidden: reserveBottomActionSpaceWhenButtonsHidden,
-            useFixedEditorHeight: useFixedEditorHeight
+            useFixedEditorHeight: useFixedEditorHeight,
+            keyboardRequest: coordinator.keyboardRequest
         )
         .overlay(alignment: hasBottomActions ? .bottomLeading : .bottom) {
             if let toast = coordinator.feedbackToastState {
@@ -247,6 +248,9 @@ public struct ZTAIAssistedSpeechToTextSheetHostView: View {
                 },
                 onRecordingStateChanged: { isRecording in
                     coordinator.updateRecordingState(isRecording)
+                },
+                onTypeInstead: {
+                    coordinator.typeInstead()
                 }
             )
             .onChange(of: coordinator.isSpeechToTextSheetPresented) { isPresented in
@@ -301,6 +305,7 @@ public struct ZTAIAssistedTextSectionCard: View {
     public var showCleanupButton: Bool = true
     public var reserveBottomActionSpaceWhenButtonsHidden: Bool = false
     public var useFixedEditorHeight: Bool = false
+    public var keyboardRequest: Int = 0
 
     @StateObject private var aiController = ZTAIAssistantController()
     @State private var editorText: String = ""
@@ -416,7 +421,8 @@ public struct ZTAIAssistedTextSectionCard: View {
         showMicButton: Bool = true,
         showCleanupButton: Bool = true,
         reserveBottomActionSpaceWhenButtonsHidden: Bool = false,
-        useFixedEditorHeight: Bool = false
+        useFixedEditorHeight: Bool = false,
+        keyboardRequest: Int = 0
     ) {
         self.title = title
         self.placeholder = placeholder
@@ -460,6 +466,7 @@ public struct ZTAIAssistedTextSectionCard: View {
         self.showCleanupButton = showCleanupButton
         self.reserveBottomActionSpaceWhenButtonsHidden = reserveBottomActionSpaceWhenButtonsHidden
         self.useFixedEditorHeight = useFixedEditorHeight
+        self.keyboardRequest = keyboardRequest
     }
 
     public var body: some View {
@@ -512,7 +519,8 @@ public struct ZTAIAssistedTextSectionCard: View {
                             shouldAutoScrollLiveInsertion: isSpeechToTextSheetPresented,
                             shouldShowLiveCaret: shouldShowLiveCaret,
                             textStyle: editorTextStyle,
-                            showDoneToolbar: showDoneToolbar
+                            showDoneToolbar: showDoneToolbar,
+                            keyboardRequest: keyboardRequest
                         )
                         .frame(height: useFixedEditorHeight ? editorMaxHeight : nil)
                         .frame(minHeight: useFixedEditorHeight ? nil : editorMinHeight, maxHeight: editorMaxHeight)

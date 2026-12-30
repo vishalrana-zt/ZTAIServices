@@ -21,6 +21,8 @@ public struct SpeechToTextSheetConfiguration {
     /// Words the Apple recognizer should expect (e.g. a form's field and option names). Empty by
     /// default, so existing callers are unchanged.
     public var contextualStrings: [String] = []
+    /// Shown when a recording was too noisy to add anything. Names the field where the screen knows it.
+    public var nothingAddedMessage: String? = nil
 
     public init(
         preferredLanguage: SupportedLanguage? = nil,
@@ -32,8 +34,10 @@ public struct SpeechToTextSheetConfiguration {
         livePartialMaxAudioSeconds: Double = 12.0,
         livePartialMinimumAudioSeconds: Double = 0.8,
         livePollingIntervalNanoseconds: UInt64 = 1_200_000_000,
-        contextualStrings: [String] = []
+        contextualStrings: [String] = [],
+        nothingAddedMessage: String? = nil
     ) {
+        self.nothingAddedMessage = nothingAddedMessage
         self.contextualStrings = contextualStrings
         self.preferredLanguage = preferredLanguage
         self.operationMode = operationMode
@@ -60,6 +64,7 @@ private struct SpeechToTextFlowSheet: View {
     let onSetupReady: () -> Void
     let onCloseRequested: () -> Void
     let onRecordingStateChanged: (Bool) -> Void
+    let onTypeInstead: (() -> Void)?
 
     var body: some View {
         panelView
@@ -99,6 +104,7 @@ private struct SpeechToTextFlowSheet: View {
                 livePartialMaxAudioSeconds: configuration.livePartialMaxAudioSeconds,
                 livePartialMinimumAudioSeconds: configuration.livePartialMinimumAudioSeconds,
                 livePollingIntervalNanoseconds: configuration.livePollingIntervalNanoseconds,
+                nothingAddedMessage: configuration.nothingAddedMessage,
                 onLiveTranscriptChanged: { partial in
                     onLiveTranscriptChanged(partial)
                 },
@@ -113,7 +119,8 @@ private struct SpeechToTextFlowSheet: View {
                 },
                 onRecordingStateChanged: { isRecording in
                     onRecordingStateChanged(isRecording)
-                }
+                },
+                onTypeInstead: onTypeInstead
             )
         }
     }
@@ -162,6 +169,7 @@ private struct SpeechToTextSheetModifier: ViewModifier {
     let onTextReady: (UUID, String) -> Void
     let onSetupReady: () -> Void
     let onRecordingStateChanged: (Bool) -> Void
+    let onTypeInstead: (() -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -186,7 +194,8 @@ private struct SpeechToTextSheetModifier: ViewModifier {
                         },
                         onRecordingStateChanged: { isRecording in
                             onRecordingStateChanged(isRecording)
-                        }
+                        },
+                        onTypeInstead: onTypeInstead
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -202,7 +211,8 @@ public extension View {
         onLiveTranscriptChanged: @escaping (LiveTranscriptPartial) -> Void = { _ in },
         onTextReady: @escaping (UUID, String) -> Void,
         onSetupReady: @escaping () -> Void = {},
-        onRecordingStateChanged: @escaping (Bool) -> Void = { _ in }
+        onRecordingStateChanged: @escaping (Bool) -> Void = { _ in },
+        onTypeInstead: (() -> Void)? = nil
     ) -> some View {
         modifier(
             SpeechToTextSheetModifier(
@@ -211,7 +221,8 @@ public extension View {
                 onLiveTranscriptChanged: onLiveTranscriptChanged,
                 onTextReady: onTextReady,
                 onSetupReady: onSetupReady,
-                onRecordingStateChanged: onRecordingStateChanged
+                onRecordingStateChanged: onRecordingStateChanged,
+                onTypeInstead: onTypeInstead
             )
         )
     }
@@ -222,7 +233,8 @@ public extension View {
         onLiveTranscriptChanged: @escaping (LiveTranscriptPartial) -> Void = { _ in },
         onTextReady: @escaping (UUID, String) -> Void,
         onSetupReady: @escaping () -> Void = {},
-        onRecordingStateChanged: @escaping (Bool) -> Void = { _ in }
+        onRecordingStateChanged: @escaping (Bool) -> Void = { _ in },
+        onTypeInstead: (() -> Void)? = nil
     ) -> some View {
         var configuration = SpeechToTextSheetConfiguration()
         configuration.preferredLanguage = preferredLanguage
@@ -232,7 +244,8 @@ public extension View {
             onLiveTranscriptChanged: onLiveTranscriptChanged,
             onTextReady: onTextReady,
             onSetupReady: onSetupReady,
-            onRecordingStateChanged: onRecordingStateChanged
+            onRecordingStateChanged: onRecordingStateChanged,
+            onTypeInstead: onTypeInstead
         )
     }
 }

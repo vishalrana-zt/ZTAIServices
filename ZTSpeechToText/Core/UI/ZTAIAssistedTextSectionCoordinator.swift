@@ -20,6 +20,11 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
     /// before the built-in trade words; the recognizer uses the first 50 in all.
     public var speechVocabulary: [String] = []
 
+    /// The field this screen dictates into, named in the message when nothing could be added.
+    public var voiceField: ZTAIVoiceField?
+
+    @Published private(set) var keyboardRequest = 0
+
     private var feedbackDismissTask: Task<Void, Never>?
 
     private var isOnDeviceLiveStreamingAvailable = false
@@ -63,7 +68,8 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
             livePollingIntervalNanoseconds: 600_000_000,
             contextualStrings: SpeechToTextManager.isTradeVocabularyEnabled
                 ? SpeechTradeVocabulary.merged(screenTerms: speechVocabulary, language: language)
-                : speechVocabulary
+                : speechVocabulary,
+            nothingAddedMessage: voiceField?.nothingAddedMessage
         )
     }
 
@@ -99,6 +105,11 @@ public final class ZTAIAssistedTextSectionCoordinator: ObservableObject {
         isSpeechToTextSheetPresented = false
         activeModelBadge = nil
         resetLiveDraftState()
+    }
+
+    func typeInstead() {
+        stopRecordingAndDismissSheet()
+        keyboardRequest += 1
     }
 
     public func handleSectionDisappear() {

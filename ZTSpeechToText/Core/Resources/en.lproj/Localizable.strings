@@ -181,3 +181,22 @@
 "lbl_autofill_fields_filled_one" = "1 field filled";
 "lbl_autofill_fields_filled" = "%d fields filled";
 "lbl_autofill_form_restored" = "Autofill undone";
+
+// Voice: too noisy
+"msg_too_noisy_move_closer" = "Too noisy, move closer";
+"lbl_too_noisy_to_hear_you" = "Too noisy to hear you";
+"btn_try_again" = "Try again";
+"btn_type_instead" = "Type instead";
+"msg_nothing_added" = "Nothing was added.";
+"msg_nothing_added_ticket_description" = "Nothing was added to the ticket description.";
+"msg_nothing_added_visit_description" = "Nothing was added to the visit description.";
+"msg_nothing_added_location_notes" = "Nothing was added to the location notes.";
+"msg_nothing_added_note" = "Nothing was added to the note.";
+"msg_nothing_added_service_summary" = "Nothing was added to the service summary.";
+"msg_nothing_added_line_item_description" = "Nothing was added to the item description.";
+"msg_nothing_added_asset_notes" = "Nothing was added to the asset notes.";
+"msg_nothing_added_equipment_notes" = "Nothing was added to the equipment notes.";
+"msg_nothing_added_deficiency_notes" = "Nothing was added to the deficiency notes.";
+"msg_nothing_added_recommendation" = "Nothing was added to the recommendation.";
+"msg_nothing_added_notes_for_customer" = "Nothing was added to the notes for the customer.";
+"msg_nothing_added_time_card_description" = "Nothing was added to the time card description.";

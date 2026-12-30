@@ -529,6 +529,8 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
 
     public var onSilenceAutoStopTriggered: (() -> Void)?
     public var onAudioLevelChange: ((Float) -> Void)?
+    /// Called on the main thread when the background becomes about as loud as the voice, and when it stops.
+    public var onTooNoisyChange: ((Bool) -> Void)?
     
     /// Compatibility bridge used by existing logic; now driven by model provider selection.
     var useSpeechAnalyzerWhenAvailable: Bool {
@@ -890,10 +892,15 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
             throw STTError.audioSessionFailure
         }
 
+        var backgroundNoise = BackgroundNoise(sampleRate: targetSampleRate)
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
             guard let outBuffer = converter.convert(buffer) else { return }
             let frames = self.storeCapturedAudio(outBuffer)
+            if let isTooNoisy = backgroundNoise.add(frames) {
+                self.sessionLog("background_noise", fields: ["too_noisy": "\(isTooNoisy)"])
+                DispatchQueue.main.async { self.onTooNoisyChange?(isTooNoisy) }
+            }
 
             if self.selectedModelProvider == .appleModels,
                self.useAdvancedAppleLiveTranscribers {
@@ -1946,7 +1953,9 @@ public final class SpeechToTextManager: NSObject, @unchecked Sendable {
         let resolvedLanguage = supportedLanguage(from: output.locale, fallback: languageHint)
         lastLiveResolvedLanguage = resolvedLanguage
         sttFinalEngineForSession = .cloudAPI
-        let isSpeech = Self.isUsableTranscript(output.text) && !SilentRecording.isInvented(output.text, phoneHeardNothing: phoneHeardNothing)
+        let isSpeech = Self.isUsableTranscript(output.text)
+            && !SilentRecording.isInvented(output.text, phoneHeardNothing: phoneHeardNothing)
+            && !(phoneHeardNothing && SilentRecording.isLooping(output.text))
         return (isSpeech ? output.text : "", resolvedLanguage)
     }
 
